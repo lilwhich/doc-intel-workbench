@@ -1,0 +1,120 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    """集中式配置中心；业务代码禁止散落 os.getenv。"""
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # 应用基础配置
+    app_name: str = "doc-intel-workbench"
+    app_env: str = "development"
+    app_host: str = "127.0.0.1"
+    app_port: int = 8000
+    debug: bool = False
+
+    # PostgreSQL 16
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = 5432
+    postgres_db: str = "doc_intel"
+    postgres_user: str = "postgres"
+    postgres_password: str = "postgres"
+    database_url: str | None = None
+    db_pool_size: int = Field(default=5, ge=1)
+    db_max_overflow: int = Field(default=10, ge=0)
+
+    # 本地持久化与文件存储
+    chroma_persist_dir: Path = PROJECT_ROOT / "data" / "chroma"
+    upload_dir: Path = PROJECT_ROOT / "data" / "uploads"
+    max_upload_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+
+    # 入库并发与解析切分参数
+    ingestion_max_concurrency: int = Field(default=2, ge=1, le=16)
+    pdf_scanned_char_threshold: int = Field(default=30, ge=0)
+    pdf_scanned_image_coverage_threshold: float = Field(default=0.35, ge=0.0, le=1.0)
+    pdf_render_dpi: int = Field(default=150, ge=72, le=300)
+
+    # OCR 路由参数
+    ocr_provider: str = "stub"  # stub | gemini | rapidocr
+    ocr_timeout_seconds: float = Field(default=30.0, gt=0)
+    ocr_max_retries: int = Field(default=2, ge=0, le=5)
+
+    # 结构感知切分参数
+    chunk_target_min_chars: int = Field(default=400, ge=50)
+    chunk_target_max_chars: int = Field(default=650, ge=100)
+    chunk_overlap_chars: int = Field(default=80, ge=0)
+    chunk_table_max_chars: int = Field(default=1200, ge=100)
+
+    # Excel 防内存爆炸保护
+    excel_max_rows_per_sheet: int = Field(default=2000, ge=1)
+    excel_max_cols_per_sheet: int = Field(default=100, ge=1)
+
+    # 模型 API 配置（全走外部 API，严禁在本地加载重型模型）
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_base_url: str = "https://generativelanguage.googleapis.com"
+
+    embedding_api_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = "BAAI/bge-m3"
+
+    rerank_api_base_url: str = ""
+    rerank_api_key: str = ""
+    rerank_model: str = "BAAI/bge-reranker-v2-m3"
+
+    @property
+    def effective_database_url(self) -> str:
+        if self.database_url:
+            return self.database_url
+        return (
+            f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+    @property
+    def resolved_upload_dir(self) -> Path:
+        if self.upload_dir.is_absolute():
+            return self.upload_dir
+        return (PROJECT_ROOT / self.upload_dir).resolve()
+
+    @property
+    def resolved_chroma_dir(self) -> Path:
+        if self.chroma_persist_dir.is_absolute():
+            return self.chroma_persist_dir
+        return (PROJECT_ROOT / self.chroma_persist_dir).resolve()
+
+    @property
+    def project_root(self) -> Path:
+        return PROJECT_ROOT
+
+    @property
+    def migrations_dir(self) -> Path:
+        return PROJECT_ROOT / "app" / "db" / "migrations"
+
+    @property
+    def mappings_dir(self) -> Path:
+        return PROJECT_ROOT / "configs" / "mappings"
+
+    @property
+    def prompts_dir(self) -> Path:
+        return PROJECT_ROOT / "configs" / "prompts"
+
+    @property
+    def frontend_dir(self) -> Path:
+        return PROJECT_ROOT / "frontend"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

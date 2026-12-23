@@ -1,0 +1,712 @@
+"""
+PDF 分级解析器：
+1. 逐页判定是否为扫描页（有效字符数 + 内嵌图像覆盖占比），仅将扫描页路由至 OCR。
+2. 电子页先过滤 Word 纯填充底纹矩形与嵌套伪小表，再由 pdfplumber 提取表格及 table_bboxes，
+   仅按物理单元格几何包含关系回填真实合并单元格（严禁对独立空单元格抄数）；再用 PyMuPDF
+   提取正文并剔除落入 table_bbox 的行及高频页眉/孤立页码，最后按垂直坐标合并回阅读顺序。
+3. 针对跨页无表头续表，在满足严格 4 条件时保守继承上一页末尾表格的表头。
+4. 每页解析后显式释放 pdfplumber 缓存控制峰值内存；统一以展示方向归一化 bbox 至 [0.0, 1.0]。
+
+已知边界声明（v1）：
+- 当前版本以单栏文档优先保证从上到下的阅读顺序；复杂双栏排版可能出现跨栏错序，属 v1 已知限制。
+"""
+
+from __future__ import annotations
+
+import gc
+import math
+import re
+import statistics
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+import pdfplumber
+import pymupdf as fitz
+
+from app.config import Settings, get_settings
+from app.errors import DocumentParseError, NotFoundError
+from app.schemas.parsing import BBox, ParsedBlock, ParsedDocument, full_page_bbox, normalize_bbox
+from app.services.ingestion.ocr_router import OCRProvider, StubOCRProvider
+from app.services.ingestion.office_parser import rows_to_markdown_table, sanitize_md_cell
+
+# 页眉/页脚窄带范围与孤立页码模式
+_TOP_MARGIN_Y1_MAX = 0.08
+_BOTTOM_MARGIN_Y0_MIN = 0.92
+_PAGE_NUMBER_RE = re.compile(
+    r"^(?:[-—–·\s]*\d{1,4}[-—–·\s]*|"
+    r"第\s*\d{1,4}\s*页(?:\s*/\s*共\s*\d{1,4}\s*页)?|"
+    r"\d{1,4}\s*/\s*\d{1,4})$"
+)
+
+# 用于识别新表头而非续表数据行的典型中文表头关键词（不含“合计”等数据汇总行标签）
+_TABLE_HEADER_KEYWORDS: tuple[str, ...] = (
+    "项目",
+    "类别",
+    "账龄",
+    "科目",
+    "名称",
+    "序号",
+    "期末余额",
+    "期初余额",
+    "本期发生额",
+    "上期发生额",
+    "合同分类",
+    "分部",
+    "指标",
+    "期间",
+    "单位",
+)
+
+_PDFPLUMBER_TABLE_SETTINGS: dict[str, int] = {
+    "snap_tolerance": 3,
+    "join_tolerance": 3,
+}
+
+
+@dataclass
+class _ExtractedTable:
+    bbox: BBox
+    grid: list[list[str]]
+
+
+def _rect_union_area(rects: list[tuple[float, float, float, float]]) -> float:
+    """使用扫描线计算多个轴对齐矩形的精确并集面积，避免重叠图像被重复统计。"""
+    valid = [(x0, y0, x1, y1) for x0, y0, x1, y1 in rects if x1 > x0 and y1 > y0]
+    if not valid:
+        return 0.0
+
+    xs = sorted({r[0] for r in valid} | {r[2] for r in valid})
+    total_area = 0.0
+    for i in range(len(xs) - 1):
+        lx, rx = xs[i], xs[i + 1]
+        width = rx - lx
+        if width <= 0:
+            continue
+        intervals = sorted(
+            (y0, y1) for x0, y0, x1, y1 in valid if x0 <= lx and x1 >= rx
+        )
+        if not intervals:
+            continue
+        merged_y = 0.0
+        cur_start, cur_end = intervals[0]
+        for y0, y1 in intervals[1:]:
+            if y0 <= cur_end:
+                cur_end = max(cur_end, y1)
+            else:
+                merged_y += cur_end - cur_start
+                cur_start, cur_end = y0, y1
+        merged_y += cur_end - cur_start
+        total_area += width * merged_y
+    return total_area
+
+
+def _compute_image_coverage_ratio(page: fitz.Page) -> float:
+    page_rect = page.rect
+    page_area = float(page_rect.width * page_rect.height)
+    if page_area <= 0:
+        return 0.0
+
+    clipped: list[tuple[float, float, float, float]] = []
+    for info in page.get_image_info(xrefs=True):
+        bbox = info.get("bbox")
+        if not bbox or len(bbox) != 4:
+            continue
+        x0 = max(float(page_rect.x0), float(bbox[0]))
+        y0 = max(float(page_rect.y0), float(bbox[1]))
+        x1 = min(float(page_rect.x1), float(bbox[2]))
+        y1 = min(float(page_rect.y1), float(bbox[3]))
+        if x1 > x0 and y1 > y0:
+            clipped.append((x0, y0, x1, y1))
+
+    if not clipped:
+        for img in page.get_images(full=True):
+            xref = img[0]
+            for rect in page.get_image_rects(xref):
+                x0 = max(float(page_rect.x0), float(rect.x0))
+                y0 = max(float(page_rect.y0), float(rect.y0))
+                x1 = min(float(page_rect.x1), float(rect.x1))
+                y1 = min(float(page_rect.y1), float(rect.y1))
+                if x1 > x0 and y1 > y0:
+                    clipped.append((x0, y0, x1, y1))
+
+    union_area = _rect_union_area(clipped)
+    return max(0.0, min(1.0, union_area / page_area))
+
+
+def _keep_non_shading_objects(obj: dict) -> bool:
+    """
+    过滤 Word / WPS / 浏览器导出的纯填充底纹图形（rect/curve 且 stroke=False、宽高均 > 2.5pt），
+    同时保留所有有描边边框（stroke=True）以及用极细填充条绘制的真实表格边框线。
+    """
+    if obj.get("object_type") in {"rect", "curve"}:
+        width = abs(float(obj["x1"]) - float(obj["x0"]))
+        height = abs(float(obj["bottom"]) - float(obj["top"]))
+        if not obj.get("stroke") and width > 2.5 and height > 2.5:
+            return False
+    return True
+
+
+def _bbox_area(box: BBox) -> float:
+    return max(0.0, (box.x1 - box.x0) * (box.y1 - box.y0))
+
+
+def _bbox_intersection_area(a: BBox, b: BBox) -> float:
+    ix0 = max(a.x0, b.x0)
+    iy0 = max(a.y0, b.y0)
+    ix1 = min(a.x1, b.x1)
+    iy1 = min(a.y1, b.y1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    return (ix1 - ix0) * (iy1 - iy0)
+
+
+def _filter_nested_tables(tables: list[_ExtractedTable]) -> list[_ExtractedTable]:
+    """剔除几乎完全被同页更大表格包含（覆盖率 > 85%）的嵌套伪小表。"""
+    if len(tables) <= 1:
+        return tables
+
+    kept: list[_ExtractedTable] = []
+    for idx, candidate in enumerate(tables):
+        cand_area = _bbox_area(candidate.bbox)
+        is_nested = False
+        if cand_area > 0:
+            for other_idx, other in enumerate(tables):
+                if idx == other_idx:
+                    continue
+                other_area = _bbox_area(other.bbox)
+                if other_area <= cand_area:
+                    continue
+                coverage = _bbox_intersection_area(candidate.bbox, other.bbox) / cand_area
+                if coverage > 0.85:
+                    is_nested = True
+                    break
+        if not is_nested:
+            kept.append(candidate)
+    return kept
+
+
+def _resolve_pdfplumber_table_grid(table) -> list[list[str]]:
+    """
+    提取 pdfplumber 表格并仅按物理单元格几何包含关系回填真实合并单元格，
+    严禁对独立空单元格进行无几何依据的向左/向下抄数。
+    """
+    raw_grid = table.extract() or []
+    if not raw_grid:
+        return []
+
+    num_rows = len(raw_grid)
+    num_cols = max((len(r) for r in raw_grid), default=0)
+    if num_cols == 0:
+        return []
+
+    padded_raw: list[list[str | None]] = [
+        list(r) + [None] * (num_cols - len(r)) for r in raw_grid
+    ]
+
+    rows_obj = getattr(table, "rows", None) or []
+    cell_origin_text: dict[tuple[float, float, float, float], str] = {}
+    row_y_bounds: list[tuple[float, float] | None] = []
+    col_x_bounds: list[tuple[float, float] | None] = [None] * num_cols
+
+    for r_idx in range(min(num_rows, len(rows_obj))):
+        row_cells = rows_obj[r_idx].cells
+        valid_cells = [c for c in row_cells if c is not None]
+        if valid_cells:
+            # 取本行高度最小的物理单元格作为单行 y 边界，避免被跨行合并大格拉长
+            shortest = min(valid_cells, key=lambda c: c[3] - c[1])
+            row_y_bounds.append((shortest[1], shortest[3]))
+        else:
+            row_y_bounds.append(None)
+
+        for c_idx in range(min(num_cols, len(row_cells))):
+            cell_box = row_cells[c_idx]
+            if cell_box is not None:
+                text = sanitize_md_cell(padded_raw[r_idx][c_idx])
+                cell_origin_text[cell_box] = text
+                existing_x = col_x_bounds[c_idx]
+                if existing_x is None or (cell_box[2] - cell_box[0]) < (
+                    existing_x[1] - existing_x[0]
+                ):
+                    col_x_bounds[c_idx] = (cell_box[0], cell_box[2])
+
+    resolved: list[list[str]] = [[""] * num_cols for _ in range(num_rows)]
+    for r_idx in range(num_rows):
+        for c_idx in range(num_cols):
+            val = padded_raw[r_idx][c_idx]
+            if val is not None:
+                resolved[r_idx][c_idx] = sanitize_md_cell(val)
+                continue
+
+            # val is None：仅当物理单元格几何框真实覆盖目标网格中心点时才回填合并值
+            filled = ""
+            if (
+                r_idx < len(row_y_bounds)
+                and row_y_bounds[r_idx] is not None
+                and col_x_bounds[c_idx] is not None
+            ):
+                ry0, ry1 = row_y_bounds[r_idx]  # type: ignore[misc]
+                cx0, cx1 = col_x_bounds[c_idx]  # type: ignore[misc]
+                mid_x = (cx0 + cx1) / 2.0
+                mid_y = (ry0 + ry1) / 2.0
+                for box, origin_txt in cell_origin_text.items():
+                    if (
+                        box[0] - 1.0 <= mid_x <= box[2] + 1.0
+                        and box[1] - 1.0 <= mid_y <= box[3] + 1.0
+                        and origin_txt
+                    ):
+                        filled = origin_txt
+                        break
+
+            resolved[r_idx][c_idx] = filled
+
+    return resolved
+
+
+def _point_in_any_bbox(
+    cx: float,
+    cy: float,
+    bboxes: list[BBox],
+    eps: float = 0.002,
+) -> bool:
+    for box in bboxes:
+        if (box.x0 - eps) <= cx <= (box.x1 + eps) and (box.y0 - eps) <= cy <= (box.y1 + eps):
+            return True
+    return False
+
+
+def _normalize_margin_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _detect_repeated_margin_lines(fitz_doc: fitz.Document) -> set[tuple[str, str]]:
+    """
+    文档级轻量预扫描：仅当总页数 >= 3 时，统计顶部窄带（y1 < 0.08）和底部窄带（y0 > 0.92）
+    中在 >= max(3, ceil(30%)) 页重复出现的固定页眉/页脚短文本，防止短文档误删真实标题。
+    """
+    page_count = fitz_doc.page_count
+    if page_count < 3:
+        return set()
+
+    min_pages = max(3, math.ceil(page_count * 0.30))
+    margin_counts: Counter[tuple[str, str]] = Counter()
+
+    for page_idx in range(page_count):
+        page = fitz_doc.load_page(page_idx)
+        rect = page.rect
+        width = float(rect.width)
+        height = float(rect.height)
+        if width <= 0 or height <= 0:
+            continue
+        oy = float(rect.y0)
+
+        seen_on_page: set[tuple[str, str]] = set()
+        for blk in (page.get_text("dict").get("blocks") or []):
+            if blk.get("type") != 0:
+                continue
+            for line in blk.get("lines") or []:
+                lb = line.get("bbox")
+                if not lb or len(lb) != 4:
+                    continue
+                ny0 = (float(lb[1]) - oy) / height
+                ny1 = (float(lb[3]) - oy) / height
+                band: str | None = None
+                if ny1 < _TOP_MARGIN_Y1_MAX:
+                    band = "top"
+                elif ny0 > _BOTTOM_MARGIN_Y0_MIN:
+                    band = "bottom"
+                if band is None:
+                    continue
+                line_text = "".join(str(s.get("text") or "") for s in (line.get("spans") or []))
+                norm = _normalize_margin_text(line_text)
+                if norm and len(norm) <= 80:
+                    seen_on_page.add((band, norm))
+
+        for item in seen_on_page:
+            margin_counts[item] += 1
+
+    return {item for item, cnt in margin_counts.items() if cnt >= min_pages}
+
+
+def _looks_like_continuation_data_row(row0: list[str]) -> bool:
+    """
+    保守判定跨页页首表格第 0 行是否为无表头数据行（而非新表头）：
+    1. 不包含典型表头关键字（项目/类别/账龄/科目/名称等）；
+    2. 包含数字/金额，或呈现“首列非空、其余列全空”的无余额续表行形态（如 `拆出资金 | |`）。
+    """
+    non_empty = [c.strip() for c in row0 if c.strip()]
+    if not non_empty:
+        return False
+
+    joined_row = " ".join(non_empty)
+    if any(kw in joined_row for kw in _TABLE_HEADER_KEYWORDS):
+        return False
+
+    has_digit = any(re.search(r"\d", cell) for cell in non_empty)
+    if has_digit:
+        return True
+
+    # 资产负债表等续表首行（如 ['拆出资金', '', '']）：首列为科目名，右侧多列全空
+    return len(row0) >= 2 and bool(row0[0].strip()) and all(not c.strip() for c in row0[1:])
+
+
+def _validate_pdf_file(file_path: Path) -> None:
+    if not file_path.exists():
+        raise DocumentParseError("PDF 文件不存在")
+    if file_path.stat().st_size <= 0:
+        raise DocumentParseError("PDF 文件为空（0 字节）")
+    with file_path.open("rb") as f:
+        header = f.read(5)
+    if not header.startswith(b"%PDF-"):
+        raise DocumentParseError("文件头无效，不是合法的 PDF 文档")
+
+
+async def parse_pdf(
+    file_path: Path,
+    *,
+    ocr_provider: OCRProvider | None = None,
+    settings: Settings | None = None,
+) -> ParsedDocument:
+    """分级解析 PDF：逐页扫描判定、去底纹建表、防重复提取、页眉页码过滤与续表表头继承。"""
+    cfg = settings or get_settings()
+    provider = ocr_provider or StubOCRProvider()
+    _validate_pdf_file(file_path)
+
+    try:
+        fitz_doc = fitz.open(str(file_path))
+    except Exception as exc:
+        raise DocumentParseError("PDF 文件已损坏或无法解析") from exc
+
+    try:
+        if fitz_doc.is_encrypted or fitz_doc.needs_pass:
+            raise DocumentParseError("暂不支持加密 PDF 文档，请先解除密码保护")
+        if fitz_doc.page_count <= 0:
+            raise DocumentParseError("PDF 文档不包含有效页面")
+
+        repeated_margins = _detect_repeated_margin_lines(fitz_doc)
+
+        try:
+            plumber_doc = pdfplumber.open(str(file_path))
+        except Exception as exc:
+            raise DocumentParseError("PDF 表格解析引擎无法打开该文档") from exc
+
+        blocks: list[ParsedBlock] = []
+        doc_is_scanned = False
+        # 追踪上一页最后一个块是否为表格及其表头行（用于保守跨页无表头续表继承）
+        prev_page_last_table_header: list[str] | None = None
+
+        try:
+            page_count = fitz_doc.page_count
+            for page_idx in range(page_count):
+                page_num = page_idx + 1
+                fitz_page = fitz_doc.load_page(page_idx)
+                plumber_page = plumber_doc.pages[page_idx]
+
+                try:
+                    raw_text = fitz_page.get_text("text") or ""
+                    effective_chars = len(re.sub(r"\s+", "", raw_text))
+                    image_coverage = _compute_image_coverage_ratio(fitz_page)
+
+                    is_page_scanned = (
+                        effective_chars < cfg.pdf_scanned_char_threshold
+                        and image_coverage >= cfg.pdf_scanned_image_coverage_threshold
+                    )
+
+                    if is_page_scanned:
+                        doc_is_scanned = True
+                        prev_page_last_table_header = None
+                        pix = fitz_page.get_pixmap(dpi=cfg.pdf_render_dpi)
+                        png_bytes = pix.tobytes("png")
+                        ocr_results = await provider.recognize_page(png_bytes, page_num)
+                        for item in ocr_results:
+                            text = item.text.strip()
+                            if not text:
+                                continue
+                            item_bboxes = item.bbox if item.bbox else [full_page_bbox(page_num)]
+                            blocks.append(
+                                ParsedBlock(
+                                    block_type="ocr_block",
+                                    content=text,
+                                    page_num=page_num,
+                                    bbox=item_bboxes,
+                                    ocr_confidence=item.confidence,
+                                )
+                            )
+                        continue
+
+                    page_blocks, last_table_header = _parse_electronic_page(
+                        fitz_page,
+                        plumber_page,
+                        page_num,
+                        page_count=page_count,
+                        repeated_margins=repeated_margins,
+                        prev_page_last_table_header=prev_page_last_table_header,
+                    )
+                    blocks.extend(page_blocks)
+                    prev_page_last_table_header = last_table_header
+                finally:
+                    # 显式释放单页 pdfplumber 对象缓存，防止长文档峰值内存飙升
+                    plumber_page.flush_cache()
+                    if hasattr(plumber_page, "close"):
+                        plumber_page.close()
+                    if (page_idx + 1) % 20 == 0:
+                        gc.collect()
+        finally:
+            plumber_doc.close()
+
+        return ParsedDocument(
+            file_type="pdf",
+            page_count=page_count,
+            is_scanned=doc_is_scanned,
+            blocks=blocks,
+        )
+    finally:
+        fitz_doc.close()
+
+
+def _parse_electronic_page(
+    fitz_page: fitz.Page,
+    plumber_page,
+    page_num: int,
+    *,
+    page_count: int,
+    repeated_margins: set[tuple[str, str]],
+    prev_page_last_table_header: list[str] | None,
+) -> tuple[list[ParsedBlock], list[str] | None]:
+    # 1. 过滤 Word 纯填充底纹矩形后再提取表格与归一化外接框
+    p_x0, p_y0, p_x1, p_y1 = plumber_page.bbox
+    p_width = float(p_x1 - p_x0)
+    p_height = float(p_y1 - p_y0)
+
+    filtered_page = plumber_page.filter(_keep_non_shading_objects)
+    raw_extracted_tables: list[_ExtractedTable] = []
+    try:
+        found_tables = (
+            filtered_page.find_tables(table_settings=_PDFPLUMBER_TABLE_SETTINGS) or []
+        )
+        for table in found_tables:
+            tb_raw = table.bbox
+            norm_tb = normalize_bbox(
+                page_num,
+                float(tb_raw[0]),
+                float(tb_raw[1]),
+                float(tb_raw[2]),
+                float(tb_raw[3]),
+                p_width,
+                p_height,
+                origin_x=float(p_x0),
+                origin_y=float(p_y0),
+            )
+            if norm_tb is None:
+                continue
+            grid = _resolve_pdfplumber_table_grid(table)
+            non_empty_rows = [r for r in grid if any(cell for cell in r)]
+            if not non_empty_rows:
+                continue
+            raw_extracted_tables.append(_ExtractedTable(bbox=norm_tb, grid=non_empty_rows))
+    finally:
+        filtered_page.flush_cache()
+
+    extracted_tables = _filter_nested_tables(raw_extracted_tables)
+    table_bboxes = [t.bbox for t in extracted_tables]
+
+    # 2. 提取正文文本块，剔除落入 table_bbox 的行以及高频页眉/页脚与孤立页码
+    f_rect = fitz_page.rect
+    f_width = float(f_rect.width)
+    f_height = float(f_rect.height)
+    f_ox = float(f_rect.x0)
+    f_oy = float(f_rect.y0)
+
+    text_dict = fitz_page.get_text("dict")
+    raw_blocks = text_dict.get("blocks") or []
+
+    font_sizes: list[float] = []
+    candidate_blocks: list[tuple[str, BBox, float, bool]] = []
+
+    for blk in raw_blocks:
+        if blk.get("type") != 0:
+            continue
+        kept_lines: list[str] = []
+        kept_boxes: list[BBox] = []
+        block_max_size = 0.0
+        block_bold_chars = 0
+        block_total_chars = 0
+
+        for line in blk.get("lines") or []:
+            lb = line.get("bbox")
+            if not lb or len(lb) != 4:
+                continue
+            norm_lb = normalize_bbox(
+                page_num,
+                float(lb[0]),
+                float(lb[1]),
+                float(lb[2]),
+                float(lb[3]),
+                f_width,
+                f_height,
+                origin_x=f_ox,
+                origin_y=f_oy,
+            )
+            if norm_lb is None:
+                continue
+
+            cx = (norm_lb.x0 + norm_lb.x1) / 2.0
+            cy = (norm_lb.y0 + norm_lb.y1) / 2.0
+            if _point_in_any_bbox(cx, cy, table_bboxes):
+                continue
+
+            raw_line_text = "".join(
+                str(span.get("text") or "") for span in (line.get("spans") or [])
+            ).strip()
+            if not raw_line_text:
+                continue
+
+            # 多页文档（>=3 页）在页眉/页脚窄带内剔除高频重复页眉及孤立页码
+            if page_count >= 3:
+                band: str | None = None
+                if norm_lb.y1 < _TOP_MARGIN_Y1_MAX:
+                    band = "top"
+                elif norm_lb.y0 > _BOTTOM_MARGIN_Y0_MIN:
+                    band = "bottom"
+                if band is not None:
+                    norm_margin = _normalize_margin_text(raw_line_text)
+                    if (band, norm_margin) in repeated_margins or _PAGE_NUMBER_RE.match(
+                        norm_margin
+                    ):
+                        continue
+
+            for span in line.get("spans") or []:
+                stripped = str(span.get("text") or "").strip()
+                if stripped:
+                    size = float(span.get("size") or 0.0)
+                    if size > 0:
+                        font_sizes.append(size)
+                        block_max_size = max(block_max_size, size)
+                    flags = int(span.get("flags") or 0)
+                    font_name = str(span.get("font") or "").lower()
+                    is_bold = bool(flags & 16) or ("bold" in font_name) or ("heavy" in font_name)
+                    block_total_chars += len(stripped)
+                    if is_bold:
+                        block_bold_chars += len(stripped)
+
+            kept_lines.append(raw_line_text)
+            kept_boxes.append(norm_lb)
+
+        if not kept_lines or not kept_boxes:
+            continue
+
+        merged_text = "\n".join(kept_lines).strip()
+        if not merged_text:
+            continue
+
+        union_box = BBox(
+            page=page_num,
+            x0=min(b.x0 for b in kept_boxes),
+            y0=min(b.y0 for b in kept_boxes),
+            x1=max(b.x1 for b in kept_boxes),
+            y1=max(b.y1 for b in kept_boxes),
+        )
+        is_block_bold = block_total_chars > 0 and (block_bold_chars / block_total_chars) >= 0.6
+        candidate_blocks.append((merged_text, union_box, block_max_size, is_block_bold))
+
+    median_size = statistics.median(font_sizes) if font_sizes else 11.0
+    text_items: list[tuple[float, float, ParsedBlock, list[str] | None]] = []
+    for text, box, max_size, is_bold in candidate_blocks:
+        single_line_len = len(text.replace("\n", ""))
+        looks_like_heading = (
+            single_line_len <= 60
+            and "\n" not in text
+            and not text.endswith(("。", "；", ";"))
+            and (
+                (max_size >= median_size * 1.18 and is_bold)
+                or max_size >= median_size * 1.35
+            )
+        )
+        if looks_like_heading:
+            level = 1 if max_size >= median_size * 1.45 else 2
+            blk_obj = ParsedBlock(
+                block_type="heading",
+                content=text,
+                page_num=page_num,
+                bbox=[box],
+                heading_level=level,
+            )
+        else:
+            blk_obj = ParsedBlock(
+                block_type="text",
+                content=text,
+                page_num=page_num,
+                bbox=[box],
+            )
+        text_items.append((box.y0, box.x0, blk_obj, None))
+
+    # 3. 结合阅读顺序处理保守跨页无表头续表继承
+    table_items_raw: list[tuple[float, float, _ExtractedTable]] = [
+        (t.bbox.y0, t.bbox.x0, t) for t in extracted_tables
+    ]
+    combined_order: list[tuple[float, float, str, object]] = [
+        (y0, x0, "text", blk) for y0, x0, blk, _ in text_items
+    ] + [(y0, x0, "table", tbl) for y0, x0, tbl in table_items_raw]
+    combined_order.sort(key=lambda item: (item[0], item[1]))
+
+    final_blocks: list[ParsedBlock] = []
+    last_table_header: list[str] | None = None
+
+    for idx, (_y0, _x0, kind, payload) in enumerate(combined_order):
+        if kind == "text":
+            final_blocks.append(payload)  # type: ignore[arg-type]
+            last_table_header = None
+            continue
+
+        ext_tbl: _ExtractedTable = payload  # type: ignore[assignment]
+        grid = ext_tbl.grid
+        effective_grid = grid
+
+        # 4 条件同时满足时，才判定为跨页无表头续表并继承上页表头
+        if (
+            idx == 0
+            and prev_page_last_table_header is not None
+            and len(grid[0]) == len(prev_page_last_table_header)
+            and _looks_like_continuation_data_row(grid[0])
+        ):
+            effective_grid = [prev_page_last_table_header, *grid]
+
+        md_table = rows_to_markdown_table(effective_grid)
+        if not md_table:
+            last_table_header = None
+            continue
+
+        final_blocks.append(
+            ParsedBlock(
+                block_type="table",
+                content=md_table,
+                page_num=page_num,
+                bbox=[ext_tbl.bbox],
+            )
+        )
+        # 记录本表原始列宽的表头行，供下一页可能的续表继承
+        last_table_header = list(effective_grid[0])
+
+    return final_blocks, last_table_header
+
+
+def render_pdf_page_png(file_path: Path, page_num: int, *, dpi: int = 150) -> bytes:
+    """将 PDF 指定页渲染为 PNG 字节流，供坐标叠加核验使用。"""
+    _validate_pdf_file(file_path)
+    try:
+        doc = fitz.open(str(file_path))
+    except Exception as exc:
+        raise DocumentParseError("PDF 文件已损坏，无法渲染页面") from exc
+
+    try:
+        if doc.is_encrypted or doc.needs_pass:
+            raise DocumentParseError("暂不支持渲染加密 PDF 页面")
+        if page_num < 1 or page_num > doc.page_count:
+            raise NotFoundError(
+                f"页码超出范围：请求第 {page_num} 页，文档共 {doc.page_count} 页"
+            )
+        page = doc.load_page(page_num - 1)
+        pix = page.get_pixmap(dpi=dpi)
+        return pix.tobytes("png")
+    finally:
+        doc.close()
