@@ -163,6 +163,7 @@ async def test_clean_contract_auto_approves_and_advances_to_extracted(
         db_manager=db_manager,
         ocr_provider=StubOCRProvider(),
         llm_client=llm_client,
+        enable_indexing=False,
     )
     pdf_bytes = _build_contract_text_pdf(
         tmp_path / "clean_contract.pdf", _clean_contract_lines()
@@ -246,6 +247,7 @@ async def test_policy_document_skips_llm_and_advances_to_extracted(
         db_manager=db_manager,
         ocr_provider=StubOCRProvider(),
         llm_client=llm_client,
+        enable_indexing=False,
     )
     docx_bytes = build_interleaved_docx(tmp_path / "policy.docx").read_bytes()
 
@@ -432,6 +434,7 @@ async def test_dirty_contract_safely_persists_nulls_without_integrity_error(
         db_manager=db_manager,
         ocr_provider=StubOCRProvider(),
         llm_client=llm_client,
+        enable_indexing=False,
     )
     pdf_bytes = _build_contract_text_pdf(tmp_path / "dirty.pdf", dirty_lines).read_bytes()
 
@@ -521,6 +524,7 @@ async def test_dirty_report_skips_unparseable_metric_row_but_writes_lineage_and_
         db_manager=db_manager,
         ocr_provider=StubOCRProvider(),
         llm_client=llm_client,
+        enable_indexing=False,
     )
     pdf_bytes = _build_contract_text_pdf(tmp_path / "dirty_report.pdf", report_lines).read_bytes()
 
@@ -579,6 +583,7 @@ async def test_db_failure_during_review_insert_rolls_back_entire_transaction(
         db_manager=db_manager,
         ocr_provider=StubOCRProvider(),
         llm_client=llm_client,
+        enable_indexing=False,
     )
 
     from app.services.extraction.pipeline import ExtractionPipeline
@@ -660,6 +665,7 @@ async def test_out_of_bounds_chunk_index_degrades_safely_to_needs_review(
         db_manager=db_manager,
         ocr_provider=StubOCRProvider(),
         llm_client=llm_client,
+        enable_indexing=False,
     )
     pdf_bytes = _build_contract_text_pdf(
         tmp_path / "oob.pdf", _clean_contract_lines()
@@ -716,6 +722,7 @@ async def test_llm_timeout_and_malformed_json_retries_fail_and_retry_is_idempote
         db_manager=db_manager,
         ocr_provider=StubOCRProvider(),
         llm_client=llm_client,
+        enable_indexing=False,
     )
     pdf_bytes = _build_contract_text_pdf(
         tmp_path / "retry_extract.pdf", _clean_contract_lines()

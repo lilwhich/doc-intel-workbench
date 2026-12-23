@@ -26,6 +26,7 @@ from app.config import Settings, get_settings
 from app.db.models import Document, DocumentChunk
 from app.db.session import get_db_session
 from app.errors import ConflictError, NotFoundError, ValidationFailedError
+from app.schemas.chat import DocumentDeleteResponse, DocumentIndexResponse
 from app.schemas.documents import (
     DocCategory,
     DocStatus,
@@ -43,12 +44,17 @@ from app.services.ingestion.file_validator import (
 )
 from app.services.ingestion.pdf_parser import render_pdf_page_png
 from app.services.ingestion.pipeline import IngestionPipeline
+from app.services.retrieval.index_manager import IndexManager
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
 def _get_pipeline(request: Request) -> IngestionPipeline:
     return request.app.state.ingestion_pipeline
+
+
+def _get_index_manager(request: Request) -> IndexManager:
+    return request.app.state.index_manager
 
 
 def _get_app_settings(request: Request) -> Settings:
@@ -347,3 +353,21 @@ async def get_document_page_image(
         dpi=settings.pdf_render_dpi,
     )
     return Response(content=png_bytes, media_type="image/png")
+
+
+@router.post("/{doc_id}/index", response_model=DocumentIndexResponse)
+async def index_document(
+    doc_id: uuid.UUID,
+    request: Request,
+) -> DocumentIndexResponse:
+    manager = _get_index_manager(request)
+    return await manager.index_document(doc_id)
+
+
+@router.delete("/{doc_id}", response_model=DocumentDeleteResponse)
+async def delete_document(
+    doc_id: uuid.UUID,
+    request: Request,
+) -> DocumentDeleteResponse:
+    manager = _get_index_manager(request)
+    return await manager.delete_document(doc_id)

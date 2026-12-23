@@ -137,6 +137,7 @@ async def _seed_needs_review_contract(
         ocr_provider=StubOCRProvider(),
         llm_client=llm_client,
         post_review_sync_hook=_sync_hook,
+        enable_indexing=False,
     )
     pdf_bytes = _build_pdf(tmp_path / "review_contract.pdf", lines)
     async with httpx.AsyncClient(

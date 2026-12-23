@@ -127,3 +127,15 @@ class ExtractionError(AppError):
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             details=details,
         )
+
+
+class RetrievalError(AppError):
+    """Embedding、Rerank 或检索索引领域异常。"""
+
+    def __init__(self, message: str, details: Any | None = None) -> None:
+        super().__init__(
+            message,
+            code="RETRIEVAL_ERROR",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            details=details,
+        )

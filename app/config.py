@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -79,13 +79,44 @@ class Settings(BaseSettings):
     contract_rules_file: str = "contract_rules.yaml"
     report_rules_file: str = "report_rules.yaml"
 
-    embedding_api_base_url: str = ""
+    embedding_api_base_url: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "EMBEDDING_BASE_URL",
+            "EMBEDDING_API_BASE_URL",
+            "embedding_api_base_url",
+        ),
+    )
     embedding_api_key: str = ""
     embedding_model: str = "BAAI/bge-m3"
+    embedding_batch_size: int = Field(default=16, ge=1, le=128)
+    embedding_timeout_seconds: float = Field(default=30.0, gt=0)
 
-    rerank_api_base_url: str = ""
+    rerank_api_base_url: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "RERANK_BASE_URL",
+            "RERANK_API_BASE_URL",
+            "rerank_api_base_url",
+        ),
+    )
     rerank_api_key: str = ""
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    rerank_timeout_seconds: float = Field(default=30.0, gt=0)
+
+    # M2 双路混合检索、重排、拒答与引用核验配置
+    chroma_collection_name: str = "doc_intel_chunks"
+    retrieval_max_retries: int = Field(default=2, ge=0, le=5)
+    retrieval_retry_base_delay_seconds: float = Field(default=0.5, ge=0)
+    rag_dense_top_k: int = Field(default=15, ge=1, le=100)
+    rag_bm25_top_k: int = Field(default=15, ge=1, le=100)
+    rag_rrf_k: int = Field(default=60, ge=1)
+    rag_rrf_top_m: int = Field(default=15, ge=1, le=100)
+    rag_rerank_top_k: int = Field(default=5, ge=1, le=20)
+    rag_min_rerank_score: float = Field(default=0.35, ge=0.0, le=1.0)
+    rag_min_citation_fuzzy: float = Field(default=0.55, ge=0.0, le=1.0)
+    rag_answer_prompt_file: str = "rag_answer_v1.txt"
+    rag_auto_index_on_extract: bool = True
 
     @property
     def effective_database_url(self) -> str:

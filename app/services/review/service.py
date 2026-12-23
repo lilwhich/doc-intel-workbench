@@ -314,6 +314,16 @@ class ReviewService:
                 evidence_copy[review.field_name] = field_ev
                 metric_row.field_evidence = evidence_copy
                 ledger_review_status = metric_row.review_status
+            elif review.field_name == "metric_value":
+                # 02 -> 03 衔接边界：先前因数值无法解析而跳过写坏行的报表指标，
+                # 在人工 resolve 给出合法数值时，基于同 record_id 清洗血缘执行安全 Upsert。
+                metric_row, before_value = await self._upsert_recovered_financial_metric(
+                    session=session,
+                    review=review,
+                    normalized_metric_value=normalized_value,
+                    payload=payload,
+                )
+                ledger_review_status = metric_row.review_status
 
         review.status = "RESOLVED"
         review.resolved_value = normalized_value
@@ -591,3 +601,99 @@ class ReviewService:
             doc.updated_at = func.now()  # type: ignore[assignment]
 
         return ledger_review_status, doc.status, remaining_doc_open
+
+    async def _upsert_recovered_financial_metric(
+        self,
+        *,
+        session: AsyncSession,
+        review: ReviewQueueItem,
+        normalized_metric_value: str,
+        payload: ReviewResolveRequest,
+    ) -> tuple[FinancialMetricsLedger, str | None]:
+        """当脏报表行因数值非法未能落台账，人工修正合法数值后从血缘安全恢复并 Upsert。"""
+        doc = (
+            await session.execute(select(Document).where(Document.id == review.doc_id))
+        ).scalar_one()
+        lineage_rows = (
+            await session.execute(
+                select(CleaningLineageLog)
+                .where(
+                    CleaningLineageLog.doc_id == review.doc_id,
+                    CleaningLineageLog.record_id == review.record_id,
+                )
+                .order_by(CleaningLineageLog.created_at.asc(), CleaningLineageLog.id.asc())
+            )
+        ).scalars().all()
+
+        by_field: dict[str, CleaningLineageLog] = {}
+        for row in lineage_rows:
+            if row.status == "SUCCESS" and row.cleaned_value:
+                by_field[row.field_name] = row
+
+        entity_name = (
+            by_field["entity_name"].cleaned_value
+            if "entity_name" in by_field and by_field["entity_name"].cleaned_value
+            else doc.file_name
+        )
+        fiscal_period = (
+            by_field["fiscal_period"].cleaned_value
+            if "fiscal_period" in by_field and by_field["fiscal_period"].cleaned_value
+            else "UNKNOWN-PERIOD"
+        )
+        metric_name = (
+            by_field["metric_name"].cleaned_value
+            if "metric_name" in by_field and by_field["metric_name"].cleaned_value
+            else f"UNSPECIFIED_METRIC_{review.record_id.hex[:6]}"
+        )
+        metric_unit = (
+            by_field["metric_unit"].cleaned_value
+            if "metric_unit" in by_field and by_field["metric_unit"].cleaned_value
+            else "CNY"
+        )
+
+        manual_ev = {
+            "raw_value": review.raw_value,
+            "cleaned_value": normalized_metric_value,
+            "evidence_quote": review.evidence_quote,
+            "evidence_bbox": list(review.evidence_bbox or []),
+            "verified_by": "manual",
+            "operator": payload.operator,
+            "reviewer_note": payload.reviewer_note,
+            "needs_review": False,
+        }
+
+        existing = (
+            await session.execute(
+                select(FinancialMetricsLedger).where(
+                    FinancialMetricsLedger.source_doc_id == review.doc_id,
+                    FinancialMetricsLedger.entity_name == entity_name,
+                    FinancialMetricsLedger.fiscal_period == fiscal_period,
+                    FinancialMetricsLedger.metric_name == metric_name,
+                )
+            )
+        ).scalar_one_or_none()
+
+        if existing is not None:
+            before_val = _serialize_ledger_value(existing.metric_value)
+            existing.metric_value = Decimal(normalized_metric_value)
+            existing.metric_unit = metric_unit
+            ev_copy = dict(existing.field_evidence or {})
+            ev_copy["metric_value"] = manual_ev
+            existing.field_evidence = ev_copy
+            await session.flush()
+            return existing, before_val
+
+        new_row = FinancialMetricsLedger(
+            id=review.record_id,
+            source_doc_id=review.doc_id,
+            entity_name=entity_name,
+            fiscal_period=fiscal_period,
+            metric_name=metric_name,
+            metric_value=Decimal(normalized_metric_value),
+            metric_unit=metric_unit,
+            review_status="PENDING_REVIEW",
+            field_evidence={"metric_value": manual_ev},
+        )
+        session.add(new_row)
+        await session.flush()
+        return new_row, review.extracted_value

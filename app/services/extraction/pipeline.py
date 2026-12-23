@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -83,10 +84,13 @@ def _build_field_evidence(
     return evidence
 
 
+PostExtractHook = Callable[[uuid.UUID], Awaitable[None]]
+
+
 class ExtractionPipeline:
     """
     M2 结构化抽取、声明式清洗、三层门控与单事务落库编排器，作为 post_parse_hook 接入管线。
-    - policy / other: 直接 PARSED -> EXTRACTED
+    - policy / other: 直接 PARSED -> EXTRACTED（可选触发 post_extract_hook -> INDEXED）
     - contract / financial_report: PARSED -> EXTRACTING -> EXTRACTED / NEEDS_REVIEW
     - 异常时原子回滚并置 FAILED（保留精简可读错误）
     """
@@ -97,11 +101,16 @@ class ExtractionPipeline:
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings | None = None,
         llm_client: StructuredLLMClient | None = None,
+        post_extract_hook: PostExtractHook | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings or get_settings()
         self._llm_client = llm_client or GeminiLLMClient.from_settings(self._settings)
         self._extractor = StructuredExtractor(self._llm_client, settings=self._settings)
+        self._post_extract_hook = post_extract_hook
+
+    def set_post_extract_hook(self, hook: PostExtractHook | None) -> None:
+        self._post_extract_hook = hook
 
     def load_engine_for_category(self, doc_category: str) -> DeclarativeCleaningEngine:
         if doc_category == "contract":
@@ -119,7 +128,7 @@ class ExtractionPipeline:
 
         file_name, doc_category, is_scanned, chunks = doc_meta
 
-        # policy / other 不走结构化台账抽取，直接推进至 EXTRACTED（等待 03 建索引后再置 INDEXED）
+        # policy / other 不走结构化台账抽取，直接推进至 EXTRACTED（等待/触发建索引推进 INDEXED）
         if doc_category in {"policy", "other"}:
             async with self._session_factory() as session, session.begin():
                 await session.execute(
@@ -127,10 +136,12 @@ class ExtractionPipeline:
                     .where(Document.id == doc_id)
                     .values(status="EXTRACTED", error_message=None, updated_at=func.now())
                 )
+            await self._trigger_post_extract_hook(doc_id)
             return
 
         await self._mark_extracting(doc_id)
 
+        final_doc_status: str | None = None
         try:
             engine = self.load_engine_for_category(doc_category)
             gatekeeper = ThreeTierGatekeeper(engine)
@@ -142,7 +153,7 @@ class ExtractionPipeline:
                 field_aliases=engine.ruleset.field_aliases_map(),
             )
 
-            await self._persist_extraction_atomically(
+            final_doc_status = await self._persist_extraction_atomically(
                 doc_id=doc_id,
                 file_name=file_name,
                 doc_category=doc_category,
@@ -155,6 +166,18 @@ class ExtractionPipeline:
             safe_msg = self._sanitize_error_message(exc)
             logger.warning("Document %s extraction failed: %s", doc_id, safe_msg)
             await self._mark_failed(doc_id, safe_msg)
+            return
+
+        if final_doc_status == "EXTRACTED":
+            await self._trigger_post_extract_hook(doc_id)
+
+    async def _trigger_post_extract_hook(self, doc_id: uuid.UUID) -> None:
+        if self._post_extract_hook is None:
+            return
+        try:
+            await self._post_extract_hook(doc_id)
+        except Exception:
+            logger.exception("Post-extract indexing hook failed for document %s", doc_id)
 
     async def _load_document_and_chunks(
         self, doc_id: uuid.UUID
@@ -218,7 +241,7 @@ class ExtractionPipeline:
         engine: DeclarativeCleaningEngine,
         gatekeeper: ThreeTierGatekeeper,
         extraction_result,
-    ) -> None:
+    ) -> str:
         """
         在同一 PostgreSQL 事务内完成：
         1. 清理历史未完成残留抽取记录（保障重试幂等）；
@@ -416,6 +439,7 @@ class ExtractionPipeline:
             )
             # flush 以便事务内任何约束/写入异常都能立即抛出并完整回滚
             await session.flush()
+            return final_doc_status
 
     @staticmethod
     def _stage_lineage_and_reviews(

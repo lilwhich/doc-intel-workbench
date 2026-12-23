@@ -1,0 +1,383 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import Settings, get_settings
+from app.db.models import QueryTrace
+from app.errors import AppError
+from app.schemas.chat import ChatRequest, ChatResponse, CitationsSummary, RefusalLayer, RouteType
+from app.schemas.extraction import TokenUsage
+from app.services.extraction.extractor import load_prompt_template
+from app.services.retrieval.citation_verifier import CitationVerifier, is_layer2_unanswerable
+from app.services.retrieval.clients import ChatGenerationProvider
+from app.services.retrieval.hybrid_retriever import HybridRetriever, RetrievedEvidence
+
+logger = logging.getLogger(__name__)
+
+LAYER1_REFUSAL_MESSAGE = (
+    "根据当前已索引的知识库文档，未检索到足以支撑回答该问题的可靠依据，无法提供准确答复。"
+)
+
+
+def format_sse_event(event: str, data: dict[str, Any]) -> str:
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event}\ndata: {payload}\n\n"
+
+
+def _build_evidence_prompt_block(evidences: list[RetrievedEvidence]) -> str:
+    blocks: list[str] = []
+    for ev in evidences:
+        header = (
+            f"[{ev.cite_key}] 文件: {ev.file_name} | 章节: {ev.section_title or '正文'} "
+            f"| 页码: P{ev.page_num}"
+        )
+        blocks.append(f"{header}\n{ev.content}")
+    return "\n\n".join(blocks)
+
+
+def _build_citation_debug(summary: CitationsSummary) -> dict[str, Any]:
+    return {
+        "is_refused": summary.is_refused,
+        "refusal_layer": summary.refusal_layer,
+        "verified_count": summary.verified_count,
+        "dropped_count": summary.dropped_count,
+        "uncited_answer": summary.uncited_answer,
+        "citations": [c.model_dump(mode="json") for c in summary.citations],
+    }
+
+
+class RAGService:
+    """
+    M2 问答编排服务：
+    - 同步 JSON（answer）与分阶段 SSE（stream_answer）共用同一检索、拒答与核验管道；
+    - Layer 1 拒答时生成 LLM 调用次数严格为 0；
+    - 每次请求（含拒答与异常）必落盘 1 条 query_traces。
+    """
+
+    def __init__(
+        self,
+        *,
+        session_factory: async_sessionmaker[AsyncSession],
+        retriever: HybridRetriever,
+        chat_client: ChatGenerationProvider,
+        settings: Settings | None = None,
+        citation_verifier: CitationVerifier | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._retriever = retriever
+        self._chat_client = chat_client
+        self._settings = settings or get_settings()
+        self._verifier = citation_verifier or CitationVerifier(
+            min_fuzzy_score=self._settings.rag_min_citation_fuzzy
+        )
+
+    def _build_prompt(self, question: str, evidences: list[RetrievedEvidence]) -> str:
+        template = load_prompt_template(
+            self._settings.prompts_dir,
+            self._settings.rag_answer_prompt_file,
+        )
+        evidence_text = _build_evidence_prompt_block(evidences)
+        return template.format(evidence_text=evidence_text, question=question)
+
+    async def answer(self, request: ChatRequest) -> ChatResponse:
+        """同步 JSON 问答入口（供评测脚本与集成测试调用）。"""
+        trace_id = uuid.uuid4()
+        start_ts = time.perf_counter()
+        token_usage = TokenUsage()
+        retrieval_debug: dict[str, Any] = {}
+
+        try:
+            retrieval = await self._retriever.retrieve(
+                request.question,
+                doc_ids=request.doc_ids,
+                doc_category=request.doc_category,
+                top_k=request.top_k,
+            )
+            retrieval_debug = dict(retrieval.retrieval_debug)
+
+            if retrieval.layer1_refused:
+                answer_text = LAYER1_REFUSAL_MESSAGE
+                is_refused = True
+                refusal_layer: RefusalLayer | None = "LAYER1_RERANK_GATE"
+                route_type: RouteType = "REFUSED"
+                summary = self._verifier.verify(
+                    answer_text=answer_text,
+                    evidences=[],
+                    is_refused=True,
+                    refusal_layer=refusal_layer,
+                )
+                latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+                ttft_ms = latency_ms
+            else:
+                prompt = self._build_prompt(request.question, retrieval.evidences)
+                gen_res = await self._chat_client.generate_text(prompt=prompt, temperature=0.0)
+                answer_text = gen_res.text.strip()
+                token_usage = gen_res.token_usage
+                ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+
+                if is_layer2_unanswerable(answer_text):
+                    is_refused = True
+                    refusal_layer = "LAYER2_LLM_ABSTAIN"
+                    route_type = "REFUSED"
+                else:
+                    is_refused = False
+                    refusal_layer = None
+                    route_type = "RAG_ONLY"
+
+                summary = self._verifier.verify(
+                    answer_text=answer_text,
+                    evidences=retrieval.evidences,
+                    is_refused=is_refused,
+                    refusal_layer=refusal_layer,
+                )
+                latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+
+            await self._persist_trace(
+                trace_id=trace_id,
+                question=request.question,
+                route_type=route_type,
+                retrieval_debug=retrieval_debug,
+                citation_debug=_build_citation_debug(summary),
+                latency_ms=latency_ms,
+                token_usage=token_usage,
+            )
+
+            return ChatResponse(
+                trace_id=trace_id,
+                answer=answer_text,
+                route_type=route_type,
+                is_refused=summary.is_refused,
+                refusal_layer=summary.refusal_layer,
+                citations=summary.citations,
+                verified_count=summary.verified_count,
+                dropped_count=summary.dropped_count,
+                uncited_answer=summary.uncited_answer,
+                latency_ms=latency_ms,
+                ttft_ms=ttft_ms,
+                token_usage=token_usage,
+            )
+        except Exception as exc:
+            latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+            await self._persist_trace_safe(
+                trace_id=trace_id,
+                question=request.question,
+                route_type="REFUSED",
+                retrieval_debug={
+                    **retrieval_debug,
+                    "error": self._sanitize_error(exc),
+                },
+                citation_debug={"error": self._sanitize_error(exc)},
+                latency_ms=latency_ms,
+                token_usage=token_usage,
+            )
+            raise
+
+    async def stream_answer(self, request: ChatRequest) -> AsyncIterator[str]:
+        """
+        分阶段 SSE 流式问答：
+        正常序列：stage(retrieving) -> stage(reranking) -> stage(generating) -> delta* ->
+                 stage(verifying) -> citations -> trace -> done
+        Layer 1 拒答：stage(retrieving) -> [stage(reranking)] -> delta(拒答文案) ->
+                 citations -> trace -> done（生成 LLM 调用严格为 0）
+        异常路径：持久化 trace -> error(无堆栈) -> 干净关闭连接
+        """
+        trace_id = uuid.uuid4()
+        start_ts = time.perf_counter()
+        token_usage = TokenUsage()
+        retrieval_debug: dict[str, Any] = {}
+        emitted_stages: list[str] = []
+
+        async def _collect_stage(stage_name: str) -> None:
+            emitted_stages.append(stage_name)
+
+        try:
+            yield format_sse_event("stage", {"stage": "retrieving"})
+            retrieval = await self._retriever.retrieve(
+                request.question,
+                doc_ids=request.doc_ids,
+                doc_category=request.doc_category,
+                top_k=request.top_k,
+                stage_callback=_collect_stage,
+            )
+            retrieval_debug = dict(retrieval.retrieval_debug)
+            if "reranking" in emitted_stages:
+                yield format_sse_event("stage", {"stage": "reranking"})
+
+            if retrieval.layer1_refused:
+                answer_text = LAYER1_REFUSAL_MESSAGE
+                ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+                yield format_sse_event("delta", {"content": answer_text})
+
+                summary = self._verifier.verify(
+                    answer_text=answer_text,
+                    evidences=[],
+                    is_refused=True,
+                    refusal_layer="LAYER1_RERANK_GATE",
+                )
+                latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+
+                await self._persist_trace(
+                    trace_id=trace_id,
+                    question=request.question,
+                    route_type="REFUSED",
+                    retrieval_debug=retrieval_debug,
+                    citation_debug=_build_citation_debug(summary),
+                    latency_ms=latency_ms,
+                    token_usage=token_usage,
+                )
+
+                yield format_sse_event("citations", summary.model_dump(mode="json"))
+                yield format_sse_event(
+                    "trace",
+                    {
+                        "trace_id": str(trace_id),
+                        "route_type": "REFUSED",
+                        "latency_ms": latency_ms,
+                        "ttft_ms": ttft_ms,
+                        "token_usage": token_usage.model_dump(),
+                    },
+                )
+                yield format_sse_event("done", {"trace_id": str(trace_id)})
+                return
+
+            yield format_sse_event("stage", {"stage": "generating"})
+            prompt = self._build_prompt(request.question, retrieval.evidences)
+
+            chunks_text: list[str] = []
+            ttft_ms: int | None = None
+            async for event in self._chat_client.stream_text(prompt=prompt, temperature=0.0):
+                if event.token_usage is not None:
+                    token_usage = event.token_usage
+                if event.delta:
+                    if ttft_ms is None:
+                        ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+                    chunks_text.append(event.delta)
+                    yield format_sse_event("delta", {"content": event.delta})
+
+            answer_text = "".join(chunks_text).strip()
+            if ttft_ms is None:
+                ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+
+            yield format_sse_event("stage", {"stage": "verifying"})
+            if is_layer2_unanswerable(answer_text):
+                is_refused = True
+                refusal_layer: RefusalLayer | None = "LAYER2_LLM_ABSTAIN"
+                route_type: RouteType = "REFUSED"
+            else:
+                is_refused = False
+                refusal_layer = None
+                route_type = "RAG_ONLY"
+
+            summary = self._verifier.verify(
+                answer_text=answer_text,
+                evidences=retrieval.evidences,
+                is_refused=is_refused,
+                refusal_layer=refusal_layer,
+            )
+            latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+
+            await self._persist_trace(
+                trace_id=trace_id,
+                question=request.question,
+                route_type=route_type,
+                retrieval_debug=retrieval_debug,
+                citation_debug=_build_citation_debug(summary),
+                latency_ms=latency_ms,
+                token_usage=token_usage,
+            )
+
+            yield format_sse_event("citations", summary.model_dump(mode="json"))
+            yield format_sse_event(
+                "trace",
+                {
+                    "trace_id": str(trace_id),
+                    "route_type": route_type,
+                    "latency_ms": latency_ms,
+                    "ttft_ms": ttft_ms,
+                    "token_usage": token_usage.model_dump(),
+                },
+            )
+            yield format_sse_event("done", {"trace_id": str(trace_id)})
+        except Exception as exc:
+            safe_msg = self._sanitize_error(exc)
+            err_code = exc.code if isinstance(exc, AppError) else "CHAT_STREAM_ERROR"
+            latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+            await self._persist_trace_safe(
+                trace_id=trace_id,
+                question=request.question,
+                route_type="REFUSED",
+                retrieval_debug={**retrieval_debug, "error": safe_msg},
+                citation_debug={"error": safe_msg},
+                latency_ms=latency_ms,
+                token_usage=token_usage,
+            )
+            yield format_sse_event(
+                "error",
+                {
+                    "trace_id": str(trace_id),
+                    "code": err_code,
+                    "message": safe_msg,
+                },
+            )
+
+    async def _persist_trace(
+        self,
+        *,
+        trace_id: uuid.UUID,
+        question: str,
+        route_type: str,
+        retrieval_debug: dict[str, Any],
+        citation_debug: dict[str, Any],
+        latency_ms: int,
+        token_usage: TokenUsage,
+    ) -> None:
+        async with self._session_factory() as session, session.begin():
+            session.add(
+                QueryTrace(
+                    trace_id=trace_id,
+                    question=question,
+                    route_type=route_type,
+                    retrieval_debug=retrieval_debug,
+                    sql_debug={},
+                    citation_debug=citation_debug,
+                    latency_ms=latency_ms,
+                    token_usage=token_usage.model_dump(),
+                )
+            )
+
+    async def _persist_trace_safe(
+        self,
+        *,
+        trace_id: uuid.UUID,
+        question: str,
+        route_type: str,
+        retrieval_debug: dict[str, Any],
+        citation_debug: dict[str, Any],
+        latency_ms: int,
+        token_usage: TokenUsage,
+    ) -> None:
+        try:
+            await self._persist_trace(
+                trace_id=trace_id,
+                question=question,
+                route_type=route_type,
+                retrieval_debug=retrieval_debug,
+                citation_debug=citation_debug,
+                latency_ms=latency_ms,
+                token_usage=token_usage,
+            )
+        except Exception:
+            logger.exception("Failed to persist error trace %s", trace_id)
+
+    @staticmethod
+    def _sanitize_error(exc: Exception) -> str:
+        if isinstance(exc, AppError):
+            return exc.message
+        return "问答服务处理失败，请稍后重试"

@@ -4,11 +4,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.documents import router as documents_router
+from app.api.routes_chat import router as chat_router
 from app.api.routes_review import router as review_router
+from app.api.routes_traces import router as traces_router
 from app.config import Settings, get_settings
 from app.db.session import DatabaseManager, get_db_manager, set_db_manager
 from app.errors import AppError
@@ -16,6 +19,18 @@ from app.services.extraction.llm_client import StructuredLLMClient
 from app.services.extraction.pipeline import ExtractionPipeline
 from app.services.ingestion.ocr_router import OCRProvider
 from app.services.ingestion.pipeline import IngestionPipeline
+from app.services.retrieval.citation_verifier import CitationVerifier
+from app.services.retrieval.clients import (
+    ChatGenerationProvider,
+    EmbeddingProvider,
+    GeminiChatClient,
+    HTTPRerankClient,
+    OpenAIEmbeddingClient,
+    RerankProvider,
+)
+from app.services.retrieval.hybrid_retriever import HybridRetriever
+from app.services.retrieval.index_manager import IndexManager
+from app.services.retrieval.rag_service import RAGService
 from app.services.review.service import PostReviewSyncHook, ReviewService
 
 
@@ -27,11 +42,52 @@ def create_app(
     llm_client: StructuredLLMClient | None = None,
     enable_extraction: bool | None = None,
     post_review_sync_hook: PostReviewSyncHook | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
+    rerank_provider: RerankProvider | None = None,
+    chat_client: ChatGenerationProvider | None = None,
+    enable_indexing: bool | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     manager = db_manager or DatabaseManager(cfg)
 
-    def _build_pipelines() -> tuple[IngestionPipeline, ExtractionPipeline | None, ReviewService]:
+    def _build_services() -> dict[str, object]:
+        eff_embedding = embedding_provider or OpenAIEmbeddingClient.from_settings(cfg)
+        eff_rerank = rerank_provider or HTTPRerankClient.from_settings(cfg)
+        eff_chat = chat_client or GeminiChatClient.from_settings(cfg)
+
+        index_manager = IndexManager(
+            session_factory=manager.session_factory,
+            settings=cfg,
+            embedding_provider=eff_embedding,
+        )
+        hybrid_retriever = HybridRetriever(
+            index_manager=index_manager,
+            embedding_provider=eff_embedding,
+            rerank_provider=eff_rerank,
+            settings=cfg,
+        )
+        citation_verifier = CitationVerifier(min_fuzzy_score=cfg.rag_min_citation_fuzzy)
+        rag_service = RAGService(
+            session_factory=manager.session_factory,
+            retriever=hybrid_retriever,
+            chat_client=eff_chat,
+            settings=cfg,
+            citation_verifier=citation_verifier,
+        )
+
+        should_index = (
+            enable_indexing
+            if enable_indexing is not None
+            else (
+                embedding_provider is not None
+                or (
+                    cfg.rag_auto_index_on_extract
+                    and bool(cfg.embedding_api_base_url.strip())
+                    and bool(cfg.embedding_api_key.strip())
+                )
+            )
+        )
+
         should_extract = (
             enable_extraction
             if enable_extraction is not None
@@ -47,6 +103,9 @@ def create_app(
                 session_factory=manager.session_factory,
                 settings=cfg,
                 llm_client=llm_client,
+                post_extract_hook=(
+                    index_manager.auto_index_after_extract if should_index else None
+                ),
             )
             post_parse_hook = extraction_pipeline.process_document
 
@@ -56,40 +115,50 @@ def create_app(
             ocr_provider=ocr_provider,
             post_parse_hook=post_parse_hook,
         )
+        effective_review_hook = post_review_sync_hook
+        if effective_review_hook is None and should_index:
+            effective_review_hook = index_manager.sync_after_review
+
         review_service = ReviewService(
             settings=cfg,
-            post_review_sync_hook=post_review_sync_hook,
+            post_review_sync_hook=effective_review_hook,
         )
-        return ingestion_pipeline, extraction_pipeline, review_service
+        return {
+            "ingestion_pipeline": ingestion_pipeline,
+            "extraction_pipeline": extraction_pipeline,
+            "review_service": review_service,
+            "index_manager": index_manager,
+            "hybrid_retriever": hybrid_retriever,
+            "rag_service": rag_service,
+        }
+
+    def _attach_state(target_app: FastAPI, services: dict[str, object]) -> None:
+        target_app.state.settings = cfg
+        target_app.state.db_manager = manager
+        for key, val in services.items():
+            setattr(target_app.state, key, val)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         cfg.resolved_chroma_dir.mkdir(parents=True, exist_ok=True)
         cfg.resolved_upload_dir.mkdir(parents=True, exist_ok=True)
         set_db_manager(manager)
-        ingestion_pipeline, extraction_pipeline, review_service = _build_pipelines()
-        app.state.settings = cfg
-        app.state.db_manager = manager
-        app.state.ingestion_pipeline = ingestion_pipeline
-        app.state.extraction_pipeline = extraction_pipeline
-        app.state.review_service = review_service
+        services = _build_services()
+        _attach_state(app, services)
+        idx_mgr: IndexManager = services["index_manager"]  # type: ignore[assignment]
+        await idx_mgr.startup_load_bm25()
         yield
         await manager.dispose()
 
     app = FastAPI(
         title=cfg.app_name,
-        version="0.2.0",
+        version="0.3.0",
         debug=cfg.debug,
         lifespan=lifespan,
     )
 
     # 便于未通过 lifespan 触发时的默认初始化兜底
-    ingestion_pipeline, extraction_pipeline, review_service = _build_pipelines()
-    app.state.settings = cfg
-    app.state.db_manager = manager
-    app.state.ingestion_pipeline = ingestion_pipeline
-    app.state.extraction_pipeline = extraction_pipeline
-    app.state.review_service = review_service
+    _attach_state(app, _build_services())
     if db_manager is not None:
         set_db_manager(manager)
 
@@ -116,7 +185,7 @@ def create_app(
                 "error": {
                     "code": "VALIDATION_ERROR",
                     "message": "请求参数校验失败",
-                    "details": exc.errors(),
+                    "details": jsonable_encoder(exc.errors()),
                 }
             },
         )
@@ -140,6 +209,8 @@ def create_app(
 
     app.include_router(documents_router, prefix="/api/v1")
     app.include_router(review_router, prefix="/api/v1")
+    app.include_router(chat_router, prefix="/api/v1")
+    app.include_router(traces_router, prefix="/api/v1")
 
     return app
 

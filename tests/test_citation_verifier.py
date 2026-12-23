@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+import uuid
+
+from app.services.retrieval.citation_verifier import CitationVerifier, is_layer2_unanswerable
+from app.services.retrieval.hybrid_retriever import RetrievedEvidence
+
+
+def _make_evidence(
+    cite_key: str,
+    content: str,
+    *,
+    context_prefix: str = "[文件: demo.pdf | 章节: 测试章节 | 页码: P1]",
+    page_num: int = 1,
+) -> RetrievedEvidence:
+    return RetrievedEvidence(
+        cite_key=cite_key,
+        chunk_id=uuid.uuid4(),
+        doc_id=uuid.uuid4(),
+        file_name="demo.pdf",
+        doc_category="financial_report",
+        chunk_type="table",
+        page_num=page_num,
+        section_title="测试章节",
+        context_prefix=context_prefix,
+        content=content,
+        bbox=[{"page": page_num, "x0": 0.08, "y0": 0.12, "x1": 0.92, "y1": 0.45}],
+        rerank_score=0.92,
+    )
+
+
+# ---------------- 正向用例 ----------------
+
+
+def test_valid_table_citation_verifies_with_bbox_and_high_grounding() -> None:
+    ev1 = _make_evidence(
+        "C1",
+        (
+            "| 项目 | 食品业 | 电商业 | 合计 |\n"
+            "| --- | --- | --- | --- |\n"
+            "| 营业收入 | 1,793,140,500.79 | 699,379,566.36 | 2,464,511,024.69 |"
+        ),
+        page_num=127,
+    )
+    verifier = CitationVerifier(min_fuzzy_score=0.55)
+    summary = verifier.verify(
+        answer_text=(
+            "2024年食品业营业收入为 1,793,140,500.79 元，"
+            "电商业营业收入为 699,379,566.36 元 [C1]。"
+        ),
+        evidences=[ev1],
+    )
+    assert summary.verified_count == 1
+    assert summary.dropped_count == 0
+    assert summary.uncited_answer is False
+    item = summary.citations[0]
+    assert item.verified is True
+    assert item.page_num == 127
+    assert len(item.bbox) == 1
+    assert item.fuzzy_score is not None and item.fuzzy_score >= 0.55
+
+
+def test_cocited_brackets_verify_across_combined_sources() -> None:
+    ev1 = _make_evidence("C1", "甲方为星河科技有限公司，合同生效日期为2026-01-05。")
+    ev2 = _make_evidence("C2", "合同总金额为 1,205,000.00 元，增值税税率为 6%。", page_num=2)
+    verifier = CitationVerifier(min_fuzzy_score=0.55)
+    summary = verifier.verify(
+        answer_text=(
+            "甲方为星河科技有限公司，生效日期2026-01-05，"
+            "总金额1,205,000.00元，税率6% [C1, C2]。"
+        ),
+        evidences=[ev1, ev2],
+    )
+    assert summary.verified_count == 2
+    assert summary.dropped_count == 0
+
+
+def test_layer2_unanswerable_clears_citations() -> None:
+    ev1 = _make_evidence("C1", "广西区内收入 1,000,000.00 元，广西区外收入 1,464,511,024.69 元。")
+    answer = "[UNANSWERABLE] 现有年报仅披露广西区内与广西区外收入，未单独披露广东省营业收入。"
+    assert is_layer2_unanswerable(answer) is True
+    summary = CitationVerifier().verify(
+        answer_text=answer,
+        evidences=[ev1],
+        is_refused=True,
+        refusal_layer="LAYER2_LLM_ABSTAIN",
+    )
+    assert summary.is_refused is True
+    assert summary.refusal_layer == "LAYER2_LLM_ABSTAIN"
+    assert summary.citations == []
+    assert summary.uncited_answer is False
+
+
+# ---------------- 负面与边界用例（占比 >= 50%） ----------------
+
+
+def test_fabricated_citation_c99_is_dropped_out_of_pool() -> None:
+    ev1 = _make_evidence("C1", "审计机构名称：永拓会计师事务所（特殊普通合伙）。")
+    summary = CitationVerifier().verify(
+        answer_text="审计机构为永拓会计师事务所 [C99]。",
+        evidences=[ev1],
+    )
+    assert summary.verified_count == 0
+    assert summary.dropped_count == 1
+    assert summary.citations[0].cite_key == "C99"
+    assert summary.citations[0].verified is False
+    assert summary.citations[0].drop_reason == "CHUNK_ID_NOT_IN_RETRIEVED_POOL"
+    assert summary.uncited_answer is True
+
+
+def test_tampered_amount_and_date_and_rate_are_dropped_by_numeric_hard_check() -> None:
+    ev1 = _make_evidence(
+        "C1",
+        "合同编号 HT-2026-001，合同总金额 1,205,000.00 元，税率 6%，生效日期 2026-01-05。",
+    )
+    verifier = CitationVerifier(min_fuzzy_score=0.55)
+
+    # 篡改 1 位金额数字
+    s_amt = verifier.verify(
+        answer_text="合同总金额为 1,206,000.00 元 [C1]。",
+        evidences=[ev1],
+    )
+    assert s_amt.dropped_count == 1
+    assert "NUMERIC_MISMATCH_IN_SOURCE" in (s_amt.citations[0].drop_reason or "")
+
+    # 篡改税率
+    s_rate = verifier.verify(
+        answer_text="合同适用税率为 13% [C1]。",
+        evidences=[ev1],
+    )
+    assert s_rate.dropped_count == 1
+    assert "NUMERIC_MISMATCH_IN_SOURCE" in (s_rate.citations[0].drop_reason or "")
+
+    # 篡改日期
+    s_date = verifier.verify(
+        answer_text="合同生效日期为 2027-01-05 [C1]。",
+        evidences=[ev1],
+    )
+    assert s_date.dropped_count == 1
+    assert "NUMERIC_MISMATCH_IN_SOURCE" in (s_date.citations[0].drop_reason or "")
+
+
+def test_unrelated_claim_and_context_prefix_only_claim_are_dropped() -> None:
+    # context_prefix 含“差旅报销管理办法”，但原始 content 讲的是审计机构
+    ev1 = _make_evidence(
+        "C1",
+        "审计机构名称：永拓会计师事务所（特殊普通合伙），审计意见：带强调事项段的无保留意见。",
+        context_prefix="[文件: 差旅报销管理办法.pdf | 章节: 一线城市住宿报销标准 | 页码: P1]",
+    )
+    verifier = CitationVerifier(min_fuzzy_score=0.55)
+
+    # 仅命中 context_prefix 而不在原始 content 中 -> 必须拦截
+    s_prefix = verifier.verify(
+        answer_text="差旅报销管理办法规定了一线城市住宿报销标准 [C1]。",
+        evidences=[ev1],
+    )
+    assert s_prefix.verified_count == 0
+    assert s_prefix.dropped_count == 1
+    assert "LOW_SOURCE_GROUNDING" in (s_prefix.citations[0].drop_reason or "")
+
+
+def test_uncited_non_refused_answer_sets_uncited_flag() -> None:
+    ev1 = _make_evidence("C1", "公司年度营业收入为 2,464,511,024.69 元。")
+    summary = CitationVerifier().verify(
+        answer_text="公司年度营业收入表现稳健。",
+        evidences=[ev1],
+    )
+    assert summary.verified_count == 0
+    assert summary.dropped_count == 0
+    assert summary.uncited_answer is True

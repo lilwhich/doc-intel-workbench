@@ -39,6 +39,8 @@ async def api_client(
         settings=settings,
         db_manager=db_manager,
         ocr_provider=StubOCRProvider(),
+        enable_extraction=False,
+        enable_indexing=False,
     )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
