@@ -1,0 +1,13 @@
+你正在执行合同高危字段的独立二次核验（Dual-Sample Verification）。请重新逐字核对下方文档切片，仅针对以下重点字段再次独立抽取，以便系统校验数值与日期的一致性。
+
+### 本次重点核验字段
+{target_fields}
+
+### 核验要求
+1. 请逐字符核对阿拉伯数字、小数点、千分位逗号、金额单位（元/万元/亿元）、中文大写金额、日期年月日以及税率百分比。
+2. `raw_value` 保持原文表达，不做自行推算；`evidence_quote` 必须是切片中逐字连续的原文摘录；`source_chunk_index` 必须填写精确的整数切片编号。
+3. 若某重点字段在原文中确实不存在，请勿编造，直接跳过。
+4. 仅输出 Schema 规定的 `raw_key`、`raw_value`、`evidence_quote`、`source_chunk_index`。
+
+### 文档切片内容
+{chunks_text}

@@ -64,6 +64,20 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     gemini_base_url: str = "https://generativelanguage.googleapis.com"
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+    llm_retry_base_delay_seconds: float = Field(default=0.5, ge=0)
+
+    # 结构化抽取与清洗复核配置
+    extraction_enabled: bool = True
+    extraction_max_input_chars: int = Field(default=24000, ge=1000)
+    extraction_force_dual_sample: bool = False
+    contract_prompt_file: str = "extract_contract_v1.txt"
+    contract_dual_sample_prompt_file: str = "extract_contract_dual_v1.txt"
+    report_prompt_file: str = "extract_report_v1.txt"
+    report_dual_sample_prompt_file: str = "extract_report_dual_v1.txt"
+    contract_rules_file: str = "contract_rules.yaml"
+    report_rules_file: str = "report_rules.yaml"
 
     embedding_api_base_url: str = ""
     embedding_api_key: str = ""

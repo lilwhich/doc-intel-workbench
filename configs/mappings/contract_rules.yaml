@@ -1,0 +1,242 @@
+doc_category: contract
+target_table: contract_ledger
+version: "1.0"
+
+gating_policy:
+  min_fuzzy_score: 0.85
+  min_ocr_confidence: 0.80
+  dual_sample_fields:
+    - contract_amount
+    - start_date
+    - end_date
+    - tax_rate
+
+fields:
+  contract_no:
+    aliases:
+      - 合同编号
+      - 协议编号
+      - 编号
+      - Contract No
+      - Contract Number
+      - contract_number
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - to_upper_ascii
+    validators:
+      - type: regex
+        pattern: "^[A-Z0-9][A-Z0-9\\-_/.]{1,63}$"
+        message: "合同编号格式不合法，仅允许字母、数字及 - _ / ."
+      - type: max_length
+        max: 128
+
+  contract_name:
+    aliases:
+      - 合同名称
+      - 协议名称
+      - 项目名称
+      - Contract Name
+      - Contract Title
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - normalize_cn_brackets
+    validators:
+      - type: min_length
+        min: 2
+      - type: max_length
+        max: 200
+
+  party_a:
+    aliases:
+      - 甲方
+      - 采购方
+      - 委托方
+      - 发包方
+      - 买方
+      - Party A
+      - Buyer
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - normalize_cn_brackets
+    validators:
+      - type: min_length
+        min: 2
+      - type: max_length
+        max: 200
+
+  party_b:
+    aliases:
+      - 乙方
+      - 供应方
+      - 受托方
+      - 承包方
+      - 卖方
+      - Party B
+      - Supplier
+      - Vendor
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - normalize_cn_brackets
+    validators:
+      - type: min_length
+        min: 2
+      - type: max_length
+        max: 200
+
+  contract_amount:
+    aliases:
+      - 合同金额
+      - 合同总金额
+      - 合同总价
+      - 价款总额
+      - 金额
+      - Contract Amount
+      - Total Amount
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - parse_cn_or_numeric_amount
+    validators:
+      - type: decimal_range
+        min: "0.01"
+        max: "100000000000.00"
+        message: "合同金额必须大于 0 且不超过 1000 亿元"
+
+  contract_amount_upper_raw:
+    aliases:
+      - 大写金额
+      - 合同金额大写
+      - 金额大写
+      - 人民币大写
+      - Amount In Words
+    required: false
+    transient: true
+    cleaners:
+      - strip_whitespace
+      - parse_cn_or_numeric_amount
+    validators:
+      - type: decimal_range
+        min: "0.01"
+        max: "100000000000.00"
+        message: "大写金额数值超出合法区间"
+
+  currency:
+    aliases:
+      - 币种
+      - 货币
+      - 结算币种
+      - Currency
+    required: false
+    transient: false
+    default: CNY
+    cleaners:
+      - strip_whitespace
+      - normalize_currency
+    validators:
+      - type: enum
+        allowed:
+          - CNY
+          - USD
+          - EUR
+          - HKD
+          - JPY
+        message: "币种不在允许的结算币种枚举范围内"
+
+  tax_rate:
+    aliases:
+      - 税率
+      - 增值税税率
+      - 适用税率
+      - Tax Rate
+      - VAT Rate
+    required: false
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - parse_percentage_to_decimal
+    validators:
+      - type: enum
+        allowed:
+          - "0.0000"
+          - "0.0100"
+          - "0.0300"
+          - "0.0500"
+          - "0.0600"
+          - "0.0900"
+          - "0.1300"
+        message: "税率不在法定增值税/征收率档位（0%/1%/3%/5%/6%/9%/13%）内"
+
+  start_date:
+    aliases:
+      - 生效日期
+      - 起始日期
+      - 开始日期
+      - 合同开始日期
+      - Start Date
+      - Effective Date
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - parse_cn_date
+    validators:
+      - type: iso_date
+
+  end_date:
+    aliases:
+      - 到期日期
+      - 终止日期
+      - 结束日期
+      - 合同到期日期
+      - End Date
+      - Expiration Date
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - parse_cn_date
+    validators:
+      - type: iso_date
+
+  payment_terms:
+    aliases:
+      - 付款条款
+      - 付款方式
+      - 结算方式
+      - 支付条款
+      - Payment Terms
+    required: false
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - normalize_cn_brackets
+    validators:
+      - type: max_length
+        max: 1000
+
+cross_field_rules:
+  - name: contract_date_order
+    type: date_gte
+    left_field: end_date
+    right_field: start_date
+    target_field: end_date
+    nullify_target_on_fail: true
+    message: "合同到期日期（end_date）不能早于生效日期（start_date）"
+
+  - name: contract_amount_upper_consistency
+    type: decimal_diff_lte
+    left_field: contract_amount
+    right_field: contract_amount_upper_raw
+    max_diff: "0.01"
+    target_field: contract_amount
+    nullify_target_on_fail: false
+    message: "合同小写金额与中文大写金额差值超过 0.01 元"

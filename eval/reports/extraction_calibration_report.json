@@ -1,0 +1,55 @@
+{
+  "dataset_version": "1.0",
+  "sample_count": 22,
+  "recommended_min_fuzzy_score": 0.85,
+  "thresholds": [
+    {
+      "min_fuzzy_score": 0.75,
+      "total_fields": 182,
+      "true_error_fields": 32,
+      "flagged_fields": 29,
+      "true_positives": 29,
+      "false_positives": 0,
+      "false_negatives": 3,
+      "error_recall": 0.9063,
+      "manual_review_rate": 0.1593,
+      "precision": 1.0
+    },
+    {
+      "min_fuzzy_score": 0.8,
+      "total_fields": 182,
+      "true_error_fields": 32,
+      "flagged_fields": 29,
+      "true_positives": 29,
+      "false_positives": 0,
+      "false_negatives": 3,
+      "error_recall": 0.9063,
+      "manual_review_rate": 0.1593,
+      "precision": 1.0
+    },
+    {
+      "min_fuzzy_score": 0.85,
+      "total_fields": 182,
+      "true_error_fields": 32,
+      "flagged_fields": 32,
+      "true_positives": 32,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "error_recall": 1.0,
+      "manual_review_rate": 0.1758,
+      "precision": 1.0
+    },
+    {
+      "min_fuzzy_score": 0.9,
+      "total_fields": 182,
+      "true_error_fields": 32,
+      "flagged_fields": 38,
+      "true_positives": 32,
+      "false_positives": 6,
+      "false_negatives": 0,
+      "error_recall": 1.0,
+      "manual_review_rate": 0.2088,
+      "precision": 0.8421
+    }
+  ]
+}

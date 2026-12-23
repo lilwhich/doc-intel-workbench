@@ -1,0 +1,468 @@
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import Settings, get_settings
+from app.db.models import (
+    CleaningLineageLog,
+    ContractLedger,
+    Document,
+    DocumentChunk,
+    FinancialMetricsLedger,
+    ReviewQueueItem,
+)
+from app.errors import AppError
+from app.schemas.extraction import ChunkSourceRef
+from app.services.cleaning.engine import (
+    DeclarativeCleaningEngine,
+    RawFieldInput,
+    RecordCleaningResult,
+    load_mapping_ruleset,
+)
+from app.services.cleaning.gatekeeper import RecordGateResult, ReviewCandidate, ThreeTierGatekeeper
+from app.services.extraction.extractor import StructuredExtractor
+from app.services.extraction.llm_client import GeminiLLMClient, StructuredLLMClient
+
+logger = logging.getLogger(__name__)
+
+
+def _to_decimal_or_none(value: str | None) -> Decimal | None:
+    if value is None or not str(value).strip():
+        return None
+    return Decimal(str(value))
+
+
+def _to_date_or_none(value: str | None) -> date | None:
+    if value is None or not str(value).strip():
+        return None
+    return date.fromisoformat(str(value))
+
+
+def _build_field_evidence(
+    cleaning_result: RecordCleaningResult,
+    gate_result: RecordGateResult,
+    anchored_by_field: dict[str, Any],
+) -> dict[str, Any]:
+    evidence: dict[str, Any] = {}
+    for field_name, cleaned in cleaning_result.fields.items():
+        if cleaned.transient:
+            continue
+        ev_eval = gate_result.field_evaluations.get(field_name)
+        anchored = anchored_by_field.get(field_name)
+        evidence[field_name] = {
+            "raw_key": cleaned.raw_key,
+            "raw_value": cleaned.raw_value,
+            "cleaned_value": cleaned.cleaned_value,
+            "evidence_quote": anchored.evidence_quote if anchored is not None else None,
+            "source_chunk_index": anchored.source_chunk_index if anchored is not None else None,
+            "evidence_bbox": ev_eval.evidence_bbox if ev_eval is not None else [],
+            "fuzzy_score": (
+                str(ev_eval.fuzzy_score)
+                if ev_eval is not None and ev_eval.fuzzy_score is not None
+                else None
+            ),
+            "ocr_score": (
+                str(ev_eval.ocr_score)
+                if ev_eval is not None and ev_eval.ocr_score is not None
+                else None
+            ),
+            "needs_review": ev_eval.needs_review if ev_eval is not None else False,
+            "verified_by": (
+                "pending_review"
+                if (ev_eval is not None and ev_eval.needs_review)
+                else "auto"
+            ),
+        }
+    return evidence
+
+
+class ExtractionPipeline:
+    """
+    M2 结构化抽取、声明式清洗、三层门控与单事务落库编排器，作为 post_parse_hook 接入管线。
+    - policy / other: 直接 PARSED -> EXTRACTED
+    - contract / financial_report: PARSED -> EXTRACTING -> EXTRACTED / NEEDS_REVIEW
+    - 异常时原子回滚并置 FAILED（保留精简可读错误）
+    """
+
+    def __init__(
+        self,
+        *,
+        session_factory: async_sessionmaker[AsyncSession],
+        settings: Settings | None = None,
+        llm_client: StructuredLLMClient | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._settings = settings or get_settings()
+        self._llm_client = llm_client or GeminiLLMClient.from_settings(self._settings)
+        self._extractor = StructuredExtractor(self._llm_client, settings=self._settings)
+
+    def load_engine_for_category(self, doc_category: str) -> DeclarativeCleaningEngine:
+        if doc_category == "contract":
+            rules_path = self._settings.mappings_dir / self._settings.contract_rules_file
+        elif doc_category == "financial_report":
+            rules_path = self._settings.mappings_dir / self._settings.report_rules_file
+        else:
+            raise ValueError(f"不支持的规则类别：{doc_category}")
+        return DeclarativeCleaningEngine(load_mapping_ruleset(rules_path))
+
+    async def process_document(self, doc_id: uuid.UUID) -> None:
+        doc_meta = await self._load_document_and_chunks(doc_id)
+        if doc_meta is None:
+            return
+
+        file_name, doc_category, is_scanned, chunks = doc_meta
+
+        # policy / other 不走结构化台账抽取，直接推进至 EXTRACTED（等待 03 建索引后再置 INDEXED）
+        if doc_category in {"policy", "other"}:
+            async with self._session_factory() as session, session.begin():
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == doc_id)
+                    .values(status="EXTRACTED", error_message=None, updated_at=func.now())
+                )
+            return
+
+        await self._mark_extracting(doc_id)
+
+        try:
+            engine = self.load_engine_for_category(doc_category)
+            gatekeeper = ThreeTierGatekeeper(engine)
+            extraction_result = await self._extractor.extract_document(
+                doc_category=doc_category,
+                chunks=chunks,
+                is_scanned=is_scanned,
+                dual_sample_fields=engine.ruleset.gating_policy.dual_sample_fields,
+                field_aliases=engine.ruleset.field_aliases_map(),
+            )
+
+            await self._persist_extraction_atomically(
+                doc_id=doc_id,
+                file_name=file_name,
+                doc_category=doc_category,
+                chunks=chunks,
+                engine=engine,
+                gatekeeper=gatekeeper,
+                extraction_result=extraction_result,
+            )
+        except Exception as exc:
+            safe_msg = self._sanitize_error_message(exc)
+            logger.warning("Document %s extraction failed: %s", doc_id, safe_msg)
+            await self._mark_failed(doc_id, safe_msg)
+
+    async def _load_document_and_chunks(
+        self, doc_id: uuid.UUID
+    ) -> tuple[str, str, bool, list[ChunkSourceRef]] | None:
+        async with self._session_factory() as session:
+            doc = (
+                await session.execute(select(Document).where(Document.id == doc_id))
+            ).scalar_one_or_none()
+            if doc is None:
+                return None
+
+            chunk_rows = (
+                await session.execute(
+                    select(DocumentChunk)
+                    .where(DocumentChunk.doc_id == doc_id)
+                    .order_by(DocumentChunk.chunk_index.asc())
+                )
+            ).scalars().all()
+
+            chunks = [
+                ChunkSourceRef(
+                    chunk_index=row.chunk_index,
+                    chunk_type=row.chunk_type,
+                    section_title=row.section_title,
+                    content=row.content,
+                    page_num=row.page_num,
+                    bbox=list(row.bbox or []),
+                    ocr_confidence=row.ocr_confidence,
+                )
+                for row in chunk_rows
+            ]
+            return doc.file_name, doc.doc_category, doc.is_scanned, chunks
+
+    async def _mark_extracting(self, doc_id: uuid.UUID) -> None:
+        async with self._session_factory() as session, session.begin():
+            await session.execute(
+                update(Document)
+                .where(Document.id == doc_id)
+                .values(status="EXTRACTING", error_message=None, updated_at=func.now())
+            )
+
+    async def _mark_failed(self, doc_id: uuid.UUID, error_message: str) -> None:
+        async with self._session_factory() as session, session.begin():
+            await session.execute(
+                update(Document)
+                .where(Document.id == doc_id)
+                .values(
+                    status="FAILED",
+                    error_message=error_message[:500],
+                    updated_at=func.now(),
+                )
+            )
+
+    async def _persist_extraction_atomically(
+        self,
+        *,
+        doc_id: uuid.UUID,
+        file_name: str,
+        doc_category: str,
+        chunks: list[ChunkSourceRef],
+        engine: DeclarativeCleaningEngine,
+        gatekeeper: ThreeTierGatekeeper,
+        extraction_result,
+    ) -> None:
+        """
+        在同一 PostgreSQL 事务内完成：
+        1. 清理历史未完成残留抽取记录（保障重试幂等）；
+        2. 写入业务台账（严格遵守脏数据安全落库契约，绝不顶爆 CHECK 约束）；
+        3. 写入全量 cleaning_lineage_logs 与合并去重后的 review_queue；
+        4. 更新 documents.status -> NEEDS_REVIEW / EXTRACTED。
+        """
+        async with self._session_factory() as session, session.begin():
+            # 重试幂等清理：清除历史残留的复核项、血缘与台账行，避免 UNIQUE 冲突与重复 OPEN 项
+            await session.execute(delete(ReviewQueueItem).where(ReviewQueueItem.doc_id == doc_id))
+            await session.execute(
+                delete(CleaningLineageLog).where(CleaningLineageLog.doc_id == doc_id)
+            )
+            await session.execute(
+                delete(ContractLedger).where(ContractLedger.source_doc_id == doc_id)
+            )
+            await session.execute(
+                delete(FinancialMetricsLedger).where(
+                    FinancialMetricsLedger.source_doc_id == doc_id
+                )
+            )
+
+            total_reviews = 0
+
+            if doc_category == "contract":
+                bundle = (
+                    extraction_result.records[0]
+                    if extraction_result.records
+                    else None
+                )
+                anchored_list = bundle.fields if bundle is not None else []
+                raw_inputs = [
+                    RawFieldInput(raw_key=f.raw_key, raw_value=f.raw_value)
+                    for f in anchored_list
+                ]
+                cleaning_res = engine.clean_record(raw_inputs)
+                gate_res = gatekeeper.evaluate_record(
+                    cleaning_result=cleaning_res,
+                    anchored_fields=anchored_list,
+                    all_chunks=chunks,
+                )
+
+                anchored_by_field = {}
+                for item in anchored_list:
+                    canonical = engine.resolve_field_name(item.raw_key)
+                    if canonical and canonical not in anchored_by_field:
+                        anchored_by_field[canonical] = item
+
+                record_id = uuid.uuid4()
+                safe = cleaning_res.safe_ledger_values
+                review_status = (
+                    "PENDING_REVIEW" if gate_res.needs_review else "AUTO_APPROVED"
+                )
+                field_evidence = _build_field_evidence(
+                    cleaning_res, gate_res, anchored_by_field
+                )
+
+                ledger_row = ContractLedger(
+                    id=record_id,
+                    source_doc_id=doc_id,
+                    contract_no=safe.get("contract_no"),
+                    contract_name=safe.get("contract_name") or file_name,
+                    party_a=safe.get("party_a"),
+                    party_b=safe.get("party_b"),
+                    contract_amount=_to_decimal_or_none(safe.get("contract_amount")),
+                    currency=safe.get("currency"),
+                    tax_rate=_to_decimal_or_none(safe.get("tax_rate")),
+                    start_date=_to_date_or_none(safe.get("start_date")),
+                    end_date=_to_date_or_none(safe.get("end_date")),
+                    payment_terms=safe.get("payment_terms"),
+                    review_status=review_status,
+                    field_evidence=field_evidence,
+                )
+                session.add(ledger_row)
+
+                self._stage_lineage_and_reviews(
+                    session=session,
+                    doc_id=doc_id,
+                    record_id=record_id,
+                    cleaning_res=cleaning_res,
+                    review_candidates=gate_res.review_candidates,
+                )
+                total_reviews += len(gate_res.review_candidates)
+
+            elif doc_category == "financial_report":
+                bundles = extraction_result.records
+                if not bundles:
+                    # 报表未抽到任何指标时，写一条血缘与复核告警，不强行写坏台账行
+                    synthetic_record_id = uuid.uuid4()
+                    session.add(
+                        CleaningLineageLog(
+                            doc_id=doc_id,
+                            target_table="financial_metrics_ledger",
+                            record_id=synthetic_record_id,
+                            field_name="metric_value",
+                            raw_key=None,
+                            raw_value=None,
+                            cleaned_value=None,
+                            applied_rules=["check:non_empty_extraction"],
+                            status="FAILED",
+                            error_reason="未从财务报表中抽取到任何有效指标记录",
+                        )
+                    )
+                    session.add(
+                        ReviewQueueItem(
+                            doc_id=doc_id,
+                            target_table="financial_metrics_ledger",
+                            record_id=synthetic_record_id,
+                            field_name="metric_value",
+                            extracted_value=None,
+                            raw_value=None,
+                            evidence_quote=None,
+                            evidence_bbox=[],
+                            trigger_tier="TIER1_RULE",
+                            trigger_reason="未从财务报表中抽取到任何有效指标记录",
+                            status="OPEN",
+                        )
+                    )
+                    total_reviews += 1
+                else:
+                    batch_raw_inputs = [
+                        [
+                            RawFieldInput(raw_key=f.raw_key, raw_value=f.raw_value)
+                            for f in b.fields
+                        ]
+                        for b in bundles
+                    ]
+                    cleaning_results = engine.clean_batch(batch_raw_inputs)
+                    seen_unique_keys: set[tuple[str, str, str]] = set()
+
+                    for bundle, cleaning_res in zip(bundles, cleaning_results, strict=True):
+                        gate_res = gatekeeper.evaluate_record(
+                            cleaning_result=cleaning_res,
+                            anchored_fields=bundle.fields,
+                            all_chunks=chunks,
+                        )
+                        anchored_by_field = {}
+                        for item in bundle.fields:
+                            canonical = engine.resolve_field_name(item.raw_key)
+                            if canonical and canonical not in anchored_by_field:
+                                anchored_by_field[canonical] = item
+
+                        record_id = uuid.uuid4()
+                        safe = cleaning_res.safe_ledger_values
+                        metric_val = _to_decimal_or_none(safe.get("metric_value"))
+
+                        # 脏数据安全落库契约：无法定位有效数值的脏指标不写坏行，但必落血缘与复核
+                        if metric_val is not None:
+                            entity = (safe.get("entity_name") or file_name).strip()
+                            period = (safe.get("fiscal_period") or "UNKNOWN-PERIOD").strip()
+                            metric_name = (
+                                safe.get("metric_name") or f"UNSPECIFIED_METRIC_{record_id.hex[:6]}"
+                            ).strip()
+                            uniq_key = (entity, period, metric_name)
+                            if uniq_key not in seen_unique_keys:
+                                seen_unique_keys.add(uniq_key)
+                                review_status = (
+                                    "PENDING_REVIEW" if gate_res.needs_review else "AUTO_APPROVED"
+                                )
+                                field_evidence = _build_field_evidence(
+                                    cleaning_res, gate_res, anchored_by_field
+                                )
+                                session.add(
+                                    FinancialMetricsLedger(
+                                        id=record_id,
+                                        source_doc_id=doc_id,
+                                        entity_name=entity,
+                                        fiscal_period=period,
+                                        metric_name=metric_name,
+                                        metric_value=metric_val,
+                                        metric_unit=safe.get("metric_unit") or "CNY",
+                                        review_status=review_status,
+                                        field_evidence=field_evidence,
+                                    )
+                                )
+
+                        self._stage_lineage_and_reviews(
+                            session=session,
+                            doc_id=doc_id,
+                            record_id=record_id,
+                            cleaning_res=cleaning_res,
+                            review_candidates=gate_res.review_candidates,
+                        )
+                        total_reviews += len(gate_res.review_candidates)
+
+            final_doc_status = "NEEDS_REVIEW" if total_reviews > 0 else "EXTRACTED"
+            await session.execute(
+                update(Document)
+                .where(Document.id == doc_id)
+                .values(
+                    status=final_doc_status,
+                    error_message=None,
+                    updated_at=func.now(),
+                )
+            )
+            # flush 以便事务内任何约束/写入异常都能立即抛出并完整回滚
+            await session.flush()
+
+    @staticmethod
+    def _stage_lineage_and_reviews(
+        *,
+        session: AsyncSession,
+        doc_id: uuid.UUID,
+        record_id: uuid.UUID,
+        cleaning_res: RecordCleaningResult,
+        review_candidates: list[ReviewCandidate],
+    ) -> None:
+        for field_name, cleaned in cleaning_res.fields.items():
+            session.add(
+                CleaningLineageLog(
+                    doc_id=doc_id,
+                    target_table=cleaning_res.target_table,
+                    record_id=record_id,
+                    field_name=field_name,
+                    raw_key=cleaned.raw_key,
+                    raw_value=cleaned.raw_value,
+                    cleaned_value=cleaned.cleaned_value,
+                    applied_rules=list(cleaned.applied_rules),
+                    status=cleaned.status,
+                    error_reason=cleaned.error_reason,
+                )
+            )
+
+        for cand in review_candidates:
+            session.add(
+                ReviewQueueItem(
+                    doc_id=doc_id,
+                    target_table=cand.target_table,
+                    record_id=record_id,
+                    field_name=cand.field_name,
+                    extracted_value=cand.extracted_value,
+                    raw_value=cand.raw_value,
+                    evidence_quote=cand.evidence_quote,
+                    evidence_bbox=list(cand.evidence_bbox),
+                    trigger_tier=cand.trigger_tier,
+                    trigger_reason=cand.trigger_reason,
+                    fuzzy_score=cand.fuzzy_score,
+                    ocr_score=cand.ocr_score,
+                    status="OPEN",
+                )
+            )
+
+    @staticmethod
+    def _sanitize_error_message(exc: Exception) -> str:
+        if isinstance(exc, AppError):
+            return exc.message
+        return "文档结构化抽取与落库处理失败，请检查模型配置或稍后重试"

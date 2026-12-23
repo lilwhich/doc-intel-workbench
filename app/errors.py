@@ -91,3 +91,39 @@ class OCRProviderError(DocumentParseError):
     def __init__(self, message: str, details: Any | None = None) -> None:
         super().__init__(message, details=details)
         self.code = "OCR_PROVIDER_ERROR"
+
+
+class UnprocessableEntityError(AppError):
+    """业务语义或清洗校验不通过（422）。"""
+
+    def __init__(self, message: str, details: Any | None = None) -> None:
+        super().__init__(
+            message,
+            code="UNPROCESSABLE_ENTITY",
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            details=details,
+        )
+
+
+class LLMClientError(AppError):
+    """LLM 外部 API 调用、超时或结构化响应解析异常。"""
+
+    def __init__(self, message: str, details: Any | None = None) -> None:
+        super().__init__(
+            message,
+            code="LLM_CLIENT_ERROR",
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            details=details,
+        )
+
+
+class ExtractionError(AppError):
+    """结构化抽取领域异常。"""
+
+    def __init__(self, message: str, details: Any | None = None) -> None:
+        super().__init__(
+            message,
+            code="EXTRACTION_ERROR",
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            details=details,
+        )

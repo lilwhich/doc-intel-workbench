@@ -1,0 +1,390 @@
+from __future__ import annotations
+
+import re
+import unicodedata
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+from rapidfuzz import fuzz
+
+from app.schemas.extraction import AnchoredFieldExtraction, ChunkSourceRef
+from app.services.cleaning.engine import (
+    CleanedFieldResult,
+    DeclarativeCleaningEngine,
+    RecordCleaningResult,
+)
+
+TriggerTier = Literal["TIER1_RULE", "TIER2_GROUNDING", "TIER3_OCR_OR_CONSISTENCY"]
+
+_TIER_PRIORITY: dict[TriggerTier, int] = {
+    "TIER1_RULE": 1,
+    "TIER2_GROUNDING": 2,
+    "TIER3_OCR_OR_CONSISTENCY": 3,
+}
+
+_THREE_DECIMALS = Decimal("0.001")
+_PUNCT_AND_SPACE_RE = re.compile(
+    r"[\s,，。．·、；;：:！!？?\"'‘’“”（）()【】\[\]{}<>《》¥￥$€\-—_|/\\]+"
+)
+_DIGIT_GROUP_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+class ReviewCandidate(BaseModel):
+    """三层门控合并去重后的单字段人工复核候选记录。"""
+
+    target_table: str
+    field_name: str
+    extracted_value: str | None = None
+    raw_value: str | None = None
+    evidence_quote: str | None = None
+    evidence_bbox: list[dict[str, Any]] = Field(default_factory=list)
+    trigger_tier: TriggerTier
+    trigger_reason: str
+    fuzzy_score: Decimal | None = None
+    ocr_score: Decimal | None = None
+    triggered_tiers: list[TriggerTier] = Field(default_factory=list)
+
+
+class FieldGateEvaluation(BaseModel):
+    field_name: str
+    needs_review: bool
+    fuzzy_score: Decimal | None = None
+    ocr_score: Decimal | None = None
+    evidence_bbox: list[dict[str, Any]] = Field(default_factory=list)
+    review_candidate: ReviewCandidate | None = None
+
+
+class RecordGateResult(BaseModel):
+    target_table: str
+    field_evaluations: dict[str, FieldGateEvaluation] = Field(default_factory=dict)
+    review_candidates: list[ReviewCandidate] = Field(default_factory=list)
+
+    @property
+    def needs_review(self) -> bool:
+        return len(self.review_candidates) > 0
+
+
+def _normalize_for_grounding(text: str) -> str:
+    """轻度归一化空白与全半角字符，仅用于原文锚定比对。"""
+    nfkc = unicodedata.normalize("NFKC", text)
+    return re.sub(r"\s+", " ", nfkc).strip()
+
+
+def _compact_for_anchor(text: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", text)
+    return _PUNCT_AND_SPACE_RE.sub("", nfkc).lower()
+
+
+def _extract_numeric_tokens(text: str) -> list[str]:
+    """提取归一化数字串（剥离千分位逗号），防止篡改单一位数字绕过模糊匹配。"""
+    nfkc = unicodedata.normalize("NFKC", text)
+    # 先合并千分位数字（例如 1,205,000.00 -> 1205000.00）
+    no_commas = re.sub(r"(?<=\d),(?=\d)", "", nfkc)
+    return re.findall(r"\d+(?:\.\d+)?", no_commas)
+
+
+def _compute_partial_fuzzy_score(quote: str, source_text: str) -> Decimal:
+    norm_quote = _normalize_for_grounding(quote)
+    norm_source = _normalize_for_grounding(source_text)
+    if not norm_quote or not norm_source:
+        return Decimal("0.000")
+    raw_score = fuzz.partial_ratio(norm_quote, norm_source)
+    # 转精确 Decimal（0.000 - 1.000）
+    dec_score = (Decimal(str(round(raw_score, 3))) / Decimal("100")).quantize(
+        _THREE_DECIMALS, rounding=ROUND_HALF_UP
+    )
+    return min(Decimal("1.000"), max(Decimal("0.000"), dec_score))
+
+
+def _is_raw_value_anchored(
+    raw_value: str,
+    evidence_quote: str,
+    source_text: str,
+) -> bool:
+    """
+    双重防造假校验：
+    确认提取出的 raw_value（去空白/标点后）确实能在 evidence_quote 或来源块原文中锚定，
+    且其中所有数字串必须逐字出现在原文中，防止模型引用真实句子却篡改关键数字。
+    """
+    compact_raw = _compact_for_anchor(raw_value)
+    if not compact_raw:
+        return True
+
+    combined_source = f"{evidence_quote}\n{source_text}"
+    # 1. 数字串精确逐字锚定（严禁靠编辑距离蒙混 1 位数字篡改）
+    raw_nums = _extract_numeric_tokens(raw_value)
+    if raw_nums:
+        norm_combined = unicodedata.normalize("NFKC", combined_source)
+        source_no_commas = re.sub(r"(?<=\d),(?=\d)", "", norm_combined)
+        for token in raw_nums:
+            if token not in source_no_commas:
+                # 兼容末尾 .00 省略（如 1000.00 vs 1000）
+                stripped_zeros = token.rstrip("0").rstrip(".") if "." in token else token
+                if stripped_zeros not in source_no_commas:
+                    return False
+
+    # 2. 紧凑文本子串锚定
+    compact_quote = _compact_for_anchor(evidence_quote)
+    compact_source = _compact_for_anchor(source_text)
+    if compact_raw in compact_quote or compact_raw in compact_source:
+        return True
+
+    # 3. 对于较长的非纯数字条款文本，允许极高相似度容忍轻微标点/OCR 单字差异
+    if not raw_nums and len(compact_raw) >= 12:
+        score_q = fuzz.partial_ratio(compact_raw, compact_quote) if compact_quote else 0.0
+        score_s = fuzz.partial_ratio(compact_raw, compact_source) if compact_source else 0.0
+        if max(score_q, score_s) >= 90.0:
+            return True
+
+    return False
+
+
+class ThreeTierGatekeeper:
+    """
+    三层确定性置信度门控（严禁信任 LLM 自报置信度）：
+    - Tier 1 (TIER1_RULE): 必填缺失、清洗报错、单字段校验失败、跨字段勾稽失败
+    - Tier 2 (TIER2_GROUNDING): 原文 content 锚定（rapidfuzz）+ raw_value 防篡改 + 越界告警
+    - Tier 3 (TIER3_OCR_OR_CONSISTENCY): 来源块 ocr_confidence 低于阈值 + 双采样标准化后不一致
+    同记录同字段触发多层时合并为 1 条复核项，按 TIER1 > TIER2 > TIER3 取最高级别并拼接全部原因。
+    """
+
+    def __init__(
+        self,
+        cleaning_engine: DeclarativeCleaningEngine,
+        *,
+        min_fuzzy_score: Decimal | None = None,
+        min_ocr_confidence: Decimal | None = None,
+    ) -> None:
+        self._engine = cleaning_engine
+        policy = cleaning_engine.ruleset.gating_policy
+        self._min_fuzzy_score = (
+            min_fuzzy_score if min_fuzzy_score is not None else policy.min_fuzzy_score
+        )
+        self._min_ocr_confidence = (
+            min_ocr_confidence if min_ocr_confidence is not None else policy.min_ocr_confidence
+        )
+
+    @property
+    def min_fuzzy_score(self) -> Decimal:
+        return self._min_fuzzy_score
+
+    @property
+    def min_ocr_confidence(self) -> Decimal:
+        return self._min_ocr_confidence
+
+    def evaluate_record(
+        self,
+        *,
+        cleaning_result: RecordCleaningResult,
+        anchored_fields: list[AnchoredFieldExtraction],
+        all_chunks: list[ChunkSourceRef],
+    ) -> RecordGateResult:
+        # 将 anchored_fields 按标准字段名索引（与 cleaning_engine 的别名归一一致）
+        anchored_by_field: dict[str, AnchoredFieldExtraction] = {}
+        for item in anchored_fields:
+            canonical = self._engine.resolve_field_name(item.raw_key)
+            if canonical is None:
+                continue
+            if canonical not in anchored_by_field:
+                anchored_by_field[canonical] = item
+
+        # 若 transient 字段（如 contract_amount_upper_raw）自身解析失败，将告警挂载到对应主金额字段
+        transient_errors_by_target: dict[str, list[str]] = {}
+        for rule in self._engine.ruleset.cross_field_rules:
+            for side in (rule.left_field, rule.right_field):
+                if not side or side == rule.target_field:
+                    continue
+                side_res = cleaning_result.fields.get(side)
+                if side_res is not None and side_res.transient and side_res.status == "FAILED":
+                    transient_errors_by_target.setdefault(rule.target_field, []).append(
+                        f"关联临时字段 {side} 清洗失败：{side_res.error_reason}"
+                    )
+
+        evaluations: dict[str, FieldGateEvaluation] = {}
+        review_candidates: list[ReviewCandidate] = []
+
+        for field_name, cleaned_field in cleaning_result.fields.items():
+            if cleaned_field.transient:
+                continue
+
+            anchored = anchored_by_field.get(field_name)
+            extra_t1 = transient_errors_by_target.get(field_name, [])
+            evaluation = self._evaluate_single_field(
+                target_table=cleaning_result.target_table,
+                field_name=field_name,
+                cleaned_field=cleaned_field,
+                anchored=anchored,
+                all_chunks=all_chunks,
+                extra_tier1_reasons=extra_t1,
+            )
+            evaluations[field_name] = evaluation
+            if evaluation.review_candidate is not None:
+                review_candidates.append(evaluation.review_candidate)
+
+        return RecordGateResult(
+            target_table=cleaning_result.target_table,
+            field_evaluations=evaluations,
+            review_candidates=review_candidates,
+        )
+
+    def _evaluate_single_field(
+        self,
+        *,
+        target_table: str,
+        field_name: str,
+        cleaned_field: CleanedFieldResult,
+        anchored: AnchoredFieldExtraction | None,
+        all_chunks: list[ChunkSourceRef],
+        extra_tier1_reasons: list[str],
+    ) -> FieldGateEvaluation:
+        triggered_tiers: list[TriggerTier] = []
+        reasons: list[str] = []
+
+        # ---------- Tier 1: 硬规则与跨字段勾稽 ----------
+        if cleaned_field.status == "FAILED":
+            triggered_tiers.append("TIER1_RULE")
+            reasons.append(cleaned_field.error_reason or f"字段 {field_name} 未通过硬规则校验")
+        for extra_err in extra_tier1_reasons:
+            if "TIER1_RULE" not in triggered_tiers:
+                triggered_tiers.append("TIER1_RULE")
+            reasons.append(extra_err)
+
+        # ---------- Tier 2: 原文锚定核验（仅针对原始正文 content，不拼前缀） ----------
+        fuzzy_score: Decimal | None = None
+        ocr_score: Decimal | None = None
+        evidence_bbox: list[dict[str, Any]] = []
+        evidence_quote: str | None = None
+
+        if anchored is not None:
+            evidence_quote = anchored.evidence_quote
+            evidence_bbox = list(anchored.evidence_bbox)
+            ocr_score = anchored.ocr_confidence
+
+            source_text_for_anchor = ""
+            if anchored.source_chunk_valid and anchored.source_chunk_content is not None:
+                source_text_for_anchor = anchored.source_chunk_content
+                fuzzy_score = _compute_partial_fuzzy_score(
+                    anchored.evidence_quote, source_text_for_anchor
+                )
+            else:
+                # 越界 source_chunk_index：降级全文档查找，并明确触发核验告警
+                triggered_tiers.append("TIER2_GROUNDING")
+                reasons.append(
+                    f"source_chunk_index={anchored.source_chunk_index} 越界，已降级全文档锚定查找"
+                )
+                best_score = Decimal("0.000")
+                best_chunk: ChunkSourceRef | None = None
+                for chunk in all_chunks:
+                    sc = _compute_partial_fuzzy_score(anchored.evidence_quote, chunk.content)
+                    if sc > best_score:
+                        best_score = sc
+                        best_chunk = chunk
+                fuzzy_score = best_score
+                if best_chunk is not None:
+                    source_text_for_anchor = best_chunk.content
+                    if not evidence_bbox:
+                        evidence_bbox = list(best_chunk.bbox)
+                    if ocr_score is None:
+                        ocr_score = best_chunk.ocr_confidence
+
+            # 若来源块匹配分不达标，尝试全文档兜底取高分以区分“跨块引用”与“彻底幻觉”
+            if (
+                anchored.source_chunk_valid
+                and fuzzy_score is not None
+                and fuzzy_score < self._min_fuzzy_score
+                and anchored.evidence_quote.strip()
+            ):
+                best_global = fuzzy_score
+                best_global_text = source_text_for_anchor
+                for chunk in all_chunks:
+                    sc = _compute_partial_fuzzy_score(anchored.evidence_quote, chunk.content)
+                    if sc > best_global:
+                        best_global = sc
+                        best_global_text = chunk.content
+                # 全文档也不达标才以最高分计，防止假阳性；若在其它块命中则仍提示 chunk 偏离
+                if best_global > fuzzy_score:
+                    fuzzy_score = best_global
+                    source_text_for_anchor = best_global_text
+
+            if not anchored.evidence_quote.strip():
+                if "TIER2_GROUNDING" not in triggered_tiers:
+                    triggered_tiers.append("TIER2_GROUNDING")
+                reasons.append("缺少原文摘录 evidence_quote，无法完成原文锚定")
+            elif fuzzy_score is not None and fuzzy_score < self._min_fuzzy_score:
+                if "TIER2_GROUNDING" not in triggered_tiers:
+                    triggered_tiers.append("TIER2_GROUNDING")
+                reasons.append(
+                    f"原文摘录模糊匹配分 {fuzzy_score} 低于阈值 {self._min_fuzzy_score}"
+                )
+
+            # 双重防造假：即使 evidence_quote 存在，raw_value 也必须在摘录或来源块原文中锚定
+            if anchored.raw_value.strip() and not _is_raw_value_anchored(
+                anchored.raw_value,
+                anchored.evidence_quote,
+                source_text_for_anchor,
+            ):
+                if "TIER2_GROUNDING" not in triggered_tiers:
+                    triggered_tiers.append("TIER2_GROUNDING")
+                reasons.append("抽取原值 raw_value 无法在原文摘录或来源块中锚定，疑似幻觉篡改")
+
+            # ---------- Tier 3: OCR 置信度与双采样一致性 ----------
+            if ocr_score is not None and ocr_score < self._min_ocr_confidence:
+                if "TIER3_OCR_OR_CONSISTENCY" not in triggered_tiers:
+                    triggered_tiers.append("TIER3_OCR_OR_CONSISTENCY")
+                reasons.append(
+                    f"来源块 OCR 置信度 {ocr_score} 低于阈值 {self._min_ocr_confidence}"
+                )
+
+            if anchored.dual_sampled:
+                first_single = self._engine.clean_single_field(field_name, anchored.raw_value)
+                second_single = self._engine.clean_single_field(
+                    field_name, anchored.second_sample_value
+                )
+                if (
+                    first_single.status != "SUCCESS"
+                    or second_single.status != "SUCCESS"
+                    or first_single.cleaned_value != second_single.cleaned_value
+                ):
+                    if "TIER3_OCR_OR_CONSISTENCY" not in triggered_tiers:
+                        triggered_tiers.append("TIER3_OCR_OR_CONSISTENCY")
+                    reasons.append(
+                        "高危字段双采样一致性核验不一致"
+                        f"（首次标准化={first_single.cleaned_value}, "
+                        f"二次标准化={second_single.cleaned_value}）"
+                    )
+
+        if not triggered_tiers:
+            return FieldGateEvaluation(
+                field_name=field_name,
+                needs_review=False,
+                fuzzy_score=fuzzy_score,
+                ocr_score=ocr_score,
+                evidence_bbox=evidence_bbox,
+                review_candidate=None,
+            )
+
+        # 按 TIER1_RULE > TIER2_GROUNDING > TIER3_OCR_OR_CONSISTENCY 合并为 1 条复核记录
+        highest_tier = min(triggered_tiers, key=lambda t: _TIER_PRIORITY[t])
+        dedup_tiers = sorted(set(triggered_tiers), key=lambda t: _TIER_PRIORITY[t])
+        candidate = ReviewCandidate(
+            target_table=target_table,
+            field_name=field_name,
+            extracted_value=cleaned_field.cleaned_value,
+            raw_value=cleaned_field.raw_value,
+            evidence_quote=evidence_quote,
+            evidence_bbox=evidence_bbox,
+            trigger_tier=highest_tier,
+            trigger_reason="；".join(reasons),
+            fuzzy_score=fuzzy_score,
+            ocr_score=ocr_score,
+            triggered_tiers=dedup_tiers,
+        )
+        return FieldGateEvaluation(
+            field_name=field_name,
+            needs_review=True,
+            fuzzy_score=fuzzy_score,
+            ocr_score=ocr_score,
+            evidence_bbox=evidence_bbox,
+            review_candidate=candidate,
+        )

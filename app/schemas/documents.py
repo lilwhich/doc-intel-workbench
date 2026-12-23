@@ -16,6 +16,7 @@ DocStatus = Literal[
     "PARSED",
     "EXTRACTING",
     "NEEDS_REVIEW",
+    "EXTRACTED",
     "INDEXED",
     "FAILED",
 ]

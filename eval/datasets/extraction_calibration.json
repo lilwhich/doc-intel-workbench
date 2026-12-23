@@ -1,0 +1,2044 @@
+{
+  "version": "1.0",
+  "description": "自包含、可复现的合同与财务报表三层门控阈值标定数据集（22 份样本，约 20% 真实脏错误，覆盖 Tier1/Tier2/Tier3 与轻度 OCR 格式噪声）",
+  "samples": [
+    {
+      "sample_id": "C01",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-001\n合同名称：云基础设施采购合同\n甲方（采购方）：星河科技有限公司\n乙方（供应方）：蓝海数据服务有限公司\n合同总金额：¥1,205,000.00\n合同金额大写：人民币壹佰贰拾万零伍仟元整\n增值税税率：6%\n合同生效日期：2026年1月5日，合同到期日期：2026年12月31日。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-001",
+              "evidence_quote": "合同编号：HT-2026-001",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "云基础设施采购合同",
+              "evidence_quote": "合同名称：云基础设施采购合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "星河科技有限公司",
+              "evidence_quote": "甲方（采购方）：星河科技有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "蓝海数据服务有限公司",
+              "evidence_quote": "乙方（供应方）：蓝海数据服务有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "¥1,205,000.00",
+              "evidence_quote": "合同总金额：¥1,205,000.00",
+              "source_chunk_index": 0,
+              "dual_sampled": true,
+              "second_sample_value": "1205000元"
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "6%",
+              "evidence_quote": "增值税税率：6%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026年1月5日",
+              "evidence_quote": "合同生效日期：2026年1月5日",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2026年12月31日",
+              "evidence_quote": "合同到期日期：2026年12月31日",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "大写金额",
+              "raw_value": "人民币壹佰贰拾万零伍仟元整",
+              "evidence_quote": "合同金额大写：人民币壹佰贰拾万零伍仟元整",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": false,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C02",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-002\n合同名称：企业级数据库维保服务协议\n甲方（采购方）：华远制造股份有限公司\n乙方（供应方）：极光软件技术有限公司\n合同总金额：128.5万元\n合同金额大写：人民币壹佰贰拾捌万伍仟元整\n增值税税率：6%\n合同生效日期：2026.02.01，合同到期日期：2027.01.31。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-002",
+              "evidence_quote": "合同编号：HT-2026-002",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "企业级数据库维保服务协议",
+              "evidence_quote": "合同名称：企业级数据库维保服务协议",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "华远制造股份有限公司",
+              "evidence_quote": "甲方(采购单位)：华远制造股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "极光软件技术有限公司",
+              "evidence_quote": "乙方(供应单位)：极光软件技术有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "128.5万元",
+              "evidence_quote": "合同总金额：128.5万元",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "6%",
+              "evidence_quote": "增值税税率：6%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026.02.01",
+              "evidence_quote": "合同生效日期：2026.02.01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2027.01.31",
+              "evidence_quote": "合同到期日期：2027.01.31",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "大写金额",
+              "raw_value": "人民币壹佰贰拾捌万伍仟元整",
+              "evidence_quote": "合同金额大写：人民币壹佰贰拾捌万伍仟元整",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": false,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C03",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-003\n合同名称：智能仓储硬件供货合同\n甲方（采购方）：南方黑芝麻集团股份有限公司\n乙方（供应方）：智联设备科技有限公司\n合同总金额：1.2亿元\n增值税税率：13%\n合同生效日期：2026-03-01，合同到期日期：2028-02-29。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-003",
+              "evidence_quote": "合同编号：HT-2026-003",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "智能仓储硬件供货合同",
+              "evidence_quote": "合同名称：智能仓储硬件供货合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "南方黑芝麻集团股份有限公司",
+              "evidence_quote": "甲方(采购单位)：南方黑芝麻集团股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "智联设备科技有限公司",
+              "evidence_quote": "乙方(供应单位)：智联设备科技有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "1.2亿元",
+              "evidence_quote": "合同总金额：1.2亿元",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "13%",
+              "evidence_quote": "增值税税率：13%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-03-01",
+              "evidence_quote": "合同生效日期：2026-03-01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2028-02-29",
+              "evidence_quote": "合同到期日期：2028-02-29",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": false,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C04",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-004\n合同名称：年度审计与税务咨询协议\n甲方（采购方）：东方能源控股有限公司\n乙方（供应方）：永拓会计师事务所（特殊普通合伙）\n合同总金额：RMB 850,000.00\n增值税税率：6%\n合同生效日期：2026/04/01，合同到期日期：2026/12/31。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-004",
+              "evidence_quote": "合同编号：HT-2026-004",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "年度审计与税务咨询协议",
+              "evidence_quote": "合同名称：年度审计与税务咨询协议",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "东方能源控股有限公司",
+              "evidence_quote": "甲方(采购单位)：东方能源控股有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "永拓会计师事务所（特殊普通合伙）",
+              "evidence_quote": "乙方(供应单位)：永拓会计师事务所（特殊普通合伙）",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "RMB 850,000.00",
+              "evidence_quote": "合同总金额：RMB 850,000.00",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "6%",
+              "evidence_quote": "增值税税率：6%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026/04/01",
+              "evidence_quote": "合同生效日期：2026/04/01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2026/12/31",
+              "evidence_quote": "合同到期日期：2026/12/31",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": false,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C05",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "ocr_block",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-005\n合同名称：数据中心电力扩容工程合同\n甲方（采购方）：明月通信集团有限公司\n乙方（供应方）：建工电力工程有限公司\n合同总金额：¥3,600,000.00\n增值税税率：9%\n合同生效日期：2026年5月10日，合同到期日期：2027年5月9日。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": 0.93
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-005",
+              "evidence_quote": "合同编号：HT-2026-005",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "数据中心电力扩容工程合同",
+              "evidence_quote": "合同名称：数据中心电力扩容工程合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "明月通信集团有限公司",
+              "evidence_quote": "甲方(采购单位)：明月通信集团有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "建工电力工程有限公司",
+              "evidence_quote": "乙方(供应单位)：建工电力工程有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "¥3,600,000.00",
+              "evidence_quote": "合同总金额：¥3,600,000.00",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "9%",
+              "evidence_quote": "增值税税率：9%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026年5月10日",
+              "evidence_quote": "合同生效日期：2026年5月10日",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2027年5月9日",
+              "evidence_quote": "合同到期日期：2027年5月9日",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": false,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C06",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-006\n合同名称：智慧物流平台开发合同\n甲方（采购方）：顺达供应链有限公司\n乙方（供应方）：天枢科技有限公司\n合同总金额：1,285,000.00元\n合同金额大写：人民币壹佰贰拾捌万陆仟元整\n增值税税率：7%\n合同生效日期：2026-01-15，合同到期日期：2026-12-15。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-006",
+              "evidence_quote": "合同编号：HT-2026-006",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "智慧物流平台开发合同",
+              "evidence_quote": "合同名称：智慧物流平台开发合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "顺达供应链有限公司",
+              "evidence_quote": "甲方（采购方）：顺达供应链有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "天枢科技有限公司",
+              "evidence_quote": "乙方（供应方）：天枢科技有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "1,285,000.00元",
+              "evidence_quote": "合同总金额：1,285,000.00元",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "7%",
+              "evidence_quote": "增值税税率：7%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-01-15",
+              "evidence_quote": "合同生效日期：2026-01-15",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2026-12-15",
+              "evidence_quote": "合同到期日期：2026-12-15",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "大写金额",
+              "raw_value": "人民币壹佰贰拾捌万陆仟元整",
+              "evidence_quote": "合同金额大写：人民币壹佰贰拾捌万陆仟元整",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": true,
+            "tax_rate": true,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C07",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-007\n合同名称：厂区安防改造合同\n甲方（采购方）：恒信实业有限公司\n乙方（供应方）：安捷电子科技有限公司\n合同总金额：420,000.00元\n增值税税率：9%\n合同生效日期：2026-10-01，合同到期日期：2026-03-01。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同名称",
+              "raw_value": "厂区安防改造合同",
+              "evidence_quote": "合同名称：厂区安防改造合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "恒信实业有限公司",
+              "evidence_quote": "甲方（采购方）：恒信实业有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "安捷电子科技有限公司",
+              "evidence_quote": "乙方（供应方）：安捷电子科技有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "面议待定元",
+              "evidence_quote": "合同总金额：420,000.00元",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "9%",
+              "evidence_quote": "增值税税率：9%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-10-01",
+              "evidence_quote": "合同生效日期：2026-10-01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2026-03-01",
+              "evidence_quote": "合同到期日期：2026-03-01",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": true,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": true,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": true
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C08",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-008\n合同名称：冷链运输外包服务合同\n甲方（采购方）：鲜丰食品有限公司\n乙方（供应方）：迅达冷链物流有限公司\n合同总金额：¥980,000.00\n增值税税率：9%\n合同生效日期：2026-02-01，合同到期日期：2026-02-30。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-008",
+              "evidence_quote": "合同编号：HT-2026-008",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "冷链运输外包服务合同",
+              "evidence_quote": "合同名称：冷链运输外包服务合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "鲜丰食品有限公司",
+              "evidence_quote": "甲方（采购方）：鲜丰食品有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "迅达冷链物流有限公司",
+              "evidence_quote": "乙方（供应方）：迅达冷链物流有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "¥890,000.00",
+              "evidence_quote": "合同总金额：¥980,000.00",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "9%",
+              "evidence_quote": "增值税税率：9%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-02-01",
+              "evidence_quote": "合同生效日期：2026-02-01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2026-02-30",
+              "evidence_quote": "合同到期日期：2026-02-30",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": true,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": true
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C09",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-009\n合同名称：品牌数字营销年度合同\n甲方（采购方）：盛世消费品有限公司\n乙方（供应方）：聚光互动传媒有限公司\n合同总金额：¥1,500,000.00\n增值税税率：6%\n合同生效日期：2026-03-10，合同到期日期：2027-03-09。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-999",
+              "evidence_quote": "合同编号：HT-2026-009",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "品牌数字营销年度合同",
+              "evidence_quote": "合同名称：品牌数字营销年度合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "盛世消费品有限公司",
+              "evidence_quote": "甲方（采购方）：盛世消费品有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "虚假传媒集团",
+              "evidence_quote": "本协议由虚假传媒集团全权负责代理",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "¥1,500,000.00",
+              "evidence_quote": "合同总金额：¥1,500,000.00",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "13%",
+              "evidence_quote": "增值税税率：6%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-03-10",
+              "evidence_quote": "合同生效日期：2026-03-10",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2027-03-09",
+              "evidence_quote": "合同到期日期：2027-03-09",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": true,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": true,
+            "contract_amount": false,
+            "tax_rate": true,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C10",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-010\n合同名称：研发实验室设备维保协议\n甲方（采购方）：宏图生物医药有限公司\n乙方（供应方）：精密仪器服务有限公司\n合同总金额：¥760,000.00\n增值税税率：13%\n合同生效日期：2026-04-15，合同到期日期：2027-04-14。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-010",
+              "evidence_quote": "合同编号：HT-2026-010",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "研发实验室设备维保协议",
+              "evidence_quote": "协议标题：研发实验室器材维护保养补充协议",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "宏图生物医药有限公司",
+              "evidence_quote": "甲方(委托发包方)：宏图生物医药有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "精密仪器服务有限公司",
+              "evidence_quote": "乙方（供应方）：精密仪器服务有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "¥760,000.00",
+              "evidence_quote": "合同总金额：¥760,000.00",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "13%",
+              "evidence_quote": "增值税税率：13%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-04-15",
+              "evidence_quote": "合同生效日期：2026-04-15",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2027-04-14",
+              "evidence_quote": "合同到期日期：2027-04-14",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": true,
+            "party_a": true,
+            "party_b": false,
+            "contract_amount": false,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C11",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-011\n合同名称：网络安全等级保护测评合同\n甲方（采购方）：新星金融科技有限公司\n乙方（供应方）：卫士信息安全评测中心\n合同总金额：¥320,000.00\n增值税税率：6%\n合同生效日期：2026-05-01，合同到期日期：2026-11-30。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-011",
+              "evidence_quote": "合同编号：HT-2026-011",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "网络安全等级保护测评合同",
+              "evidence_quote": "项目名称：网络安全等保三级测评服务协议书",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "新星金融科技有限公司",
+              "evidence_quote": "甲方（采购方）：新星金融科技有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "卫士信息安全评测中心",
+              "evidence_quote": "乙方(指定评测方)：卫士信息安全评测中心",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "¥320,000.00",
+              "evidence_quote": "合同总金额：¥320,000.00",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "6%",
+              "evidence_quote": "增值税税率：6%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-05-01",
+              "evidence_quote": "合同生效日期：2026-05-01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2026-11-30",
+              "evidence_quote": "合同到期日期：2026-11-30",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": true,
+            "party_a": false,
+            "party_b": true,
+            "contract_amount": false,
+            "tax_rate": false,
+            "start_date": false,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C12",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-012\n合同名称：工业软件年度许可协议\n甲方（采购方）：金盾医疗器械股份有限公司\n乙方（供应方）：云帆工业软件有限公司\n合同总金额：65万元\n增值税税率：13%\n合同生效日期：2026-06-01，合同到期日期：2027-05-31。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-012",
+              "evidence_quote": "合同编号：HT-2026-012",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "工业软件年度许可协议",
+              "evidence_quote": "合同名称：工业软件年度许可协议",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "金盾医疗器械股份有限公司",
+              "evidence_quote": "甲方(委托发包方)：金盾医疗器械股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "云帆工业软件有限公司",
+              "evidence_quote": "乙方（供应方）：云帆工业软件有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "65万元",
+              "evidence_quote": "合同总金额：65万元",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "13%",
+              "evidence_quote": "增值税税率：13%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-06-09",
+              "evidence_quote": "合同生效日期：2026-06-01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2027-05-31",
+              "evidence_quote": "合同到期日期：2027-05-31",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": true,
+            "party_b": false,
+            "contract_amount": false,
+            "tax_rate": false,
+            "start_date": true,
+            "end_date": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C13",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "ocr_block",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-013\n合同名称：办公大楼物业管理合同\n甲方（采购方）：绿洲置业有限公司\n乙方（供应方）：雅居物业服务有限公司\n合同总金额：¥2,400,000.00\n增值税税率：6%\n合同生效日期：2026-01-01，合同到期日期：2027-12-31。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": 0.72
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-013",
+              "evidence_quote": "合同编号：HT-2026-013",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "办公大楼物业管理合同",
+              "evidence_quote": "合同名称：办公大楼物业管理合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "绿洲置业有限公司",
+              "evidence_quote": "甲方（采购方）：绿洲置业有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "雅居物业服务有限公司",
+              "evidence_quote": "乙方（供应方）：雅居物业服务有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "¥2,400,000.00",
+              "evidence_quote": "合同总金额：¥2,400,000.00",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "6%",
+              "evidence_quote": "增值税税率：6%",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-01-01",
+              "evidence_quote": "合同生效日期：2026-01-01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2027-12-31",
+              "evidence_quote": "合同到期日期：2027-12-31",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "contract_no": true,
+            "contract_name": true,
+            "party_a": true,
+            "party_b": true,
+            "contract_amount": true,
+            "tax_rate": true,
+            "start_date": true,
+            "end_date": true
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "C14",
+      "doc_category": "contract",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "text",
+          "section_title": "合同核心条款",
+          "content": "合同编号：HT-2026-014\n合同名称：企业ERP系统升级服务合同\n甲方（采购方）：中联重工机械有限公司\n乙方（供应方）：智汇企服软件有限公司\n合同总金额：¥1,850,000.00\n增值税税率：6%\n合同生效日期：2026-06-01，合同到期日期：2026-12-31。",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.08,
+              "y0": 0.1,
+              "x1": 0.92,
+              "y1": 0.65
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "合同编号",
+              "raw_value": "HT-2026-014",
+              "evidence_quote": "合同编号：HT-2026-014",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同名称",
+              "raw_value": "企业ERP系统升级服务合同",
+              "evidence_quote": "合同名称：企业ERP系统升级服务合同",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "甲方",
+              "raw_value": "中联重工机械有限公司",
+              "evidence_quote": "甲方（采购方）：中联重工机械有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "乙方",
+              "raw_value": "智汇企服软件有限公司",
+              "evidence_quote": "乙方（供应方）：智汇企服软件有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "合同总金额",
+              "raw_value": "¥1,850,000.00",
+              "evidence_quote": "合同总金额：¥1,850,000.00",
+              "source_chunk_index": 0,
+              "dual_sampled": true,
+              "second_sample_value": "¥1,880,000.00"
+            },
+            {
+              "raw_key": "增值税税率",
+              "raw_value": "6%",
+              "evidence_quote": "增值税税率：6%",
+              "source_chunk_index": 0,
+              "dual_sampled": true,
+              "second_sample_value": "13%"
+            },
+            {
+              "raw_key": "生效日期",
+              "raw_value": "2026-06-01",
+              "evidence_quote": "合同生效日期：2026-06-01",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "到期日期",
+              "raw_value": "2026-12-31",
+              "evidence_quote": "合同到期日期：2026-12-31",
+              "source_chunk_index": 0,
+              "dual_sampled": true,
+              "second_sample_value": "2027-12-31"
+            }
+          ],
+          "field_is_error": {
+            "contract_no": false,
+            "contract_name": false,
+            "party_a": false,
+            "party_b": false,
+            "contract_amount": true,
+            "tax_rate": true,
+            "start_date": false,
+            "end_date": true
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "R01",
+      "doc_category": "financial_report",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "table",
+          "section_title": "主要财务指标",
+          "content": "主体：南方黑芝麻集团股份有限公司 | 报告期：2024年度 | 单位：元\n| 项目 | 本期发生额 | 单位 |\n| --- | --- | --- |\n| 营业收入 | 2,464,511,024.69 | 元 |\n| 食品业营业收入 | 1,793,140,500.79 | 元 |\n| 电商及其他营业收入 | 671,370,523.90 | 元 |",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.06,
+              "y0": 0.12,
+              "x1": 0.94,
+              "y1": 0.72
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "南方黑芝麻集团股份有限公司",
+              "evidence_quote": "主体：南方黑芝麻集团股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2024年度",
+              "evidence_quote": "报告期：2024年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "营业收入",
+              "evidence_quote": "| 营业收入 | 2,464,511,024.69 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "2,464,511,024.69",
+              "evidence_quote": "| 营业收入 | 2,464,511,024.69 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 营业收入 | 2,464,511,024.69 | 元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        },
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "南方黑芝麻集团股份有限公司",
+              "evidence_quote": "主体：南方黑芝麻集团股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2024年度",
+              "evidence_quote": "报告期：2024年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "食品业营业收入",
+              "evidence_quote": "| 食品业营业收入 | 1,793,140,500.79 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "1,793,140,500.79",
+              "evidence_quote": "| 食品业营业收入 | 1,793,140,500.79 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 食品业营业收入 | 1,793,140,500.79 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "所属总项",
+              "raw_value": "营业收入",
+              "evidence_quote": "| 营业收入 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        },
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "南方黑芝麻集团股份有限公司",
+              "evidence_quote": "主体：南方黑芝麻集团股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2024年度",
+              "evidence_quote": "报告期：2024年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "电商及其他营业收入",
+              "evidence_quote": "| 电商及其他营业收入 | 671,370,523.90 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "671,370,523.90",
+              "evidence_quote": "| 电商及其他营业收入 | 671,370,523.90 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 电商及其他营业收入 | 671,370,523.90 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "所属总项",
+              "raw_value": "营业收入",
+              "evidence_quote": "| 营业收入 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "R02",
+      "doc_category": "financial_report",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "table",
+          "section_title": "主要财务指标",
+          "content": "主体：星河科技有限公司 | 报告期：2025年度 | 单位：元\n| 项目 | 本期发生额 | 单位 |\n| --- | --- | --- |\n| 营业收入 | 158,420.50 | 万元 |\n| 归母净利润 | 23,150.00 | 万元 |",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.06,
+              "y0": 0.12,
+              "x1": 0.94,
+              "y1": 0.72
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "星河科技有限公司",
+              "evidence_quote": "主体：星河科技有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2025年度",
+              "evidence_quote": "报告期：2025年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "营业收入",
+              "evidence_quote": "| 营业收入 | 158,420.50 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "158,420.50",
+              "evidence_quote": "| 营业收入 | 158,420.50 | 万元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "万元",
+              "evidence_quote": "| 营业收入 | 158,420.50 | 万元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        },
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "星河科技有限公司",
+              "evidence_quote": "主体：星河科技有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2025年度",
+              "evidence_quote": "报告期：2025年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "归母净利润",
+              "evidence_quote": "| 归母净利润 | 23,150.00 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "23,150.00",
+              "evidence_quote": "| 归母净利润 | 23,150.00 | 万元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "万元",
+              "evidence_quote": "| 归母净利润 | 23,150.00 | 万元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "R03",
+      "doc_category": "financial_report",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "table",
+          "section_title": "主要财务指标",
+          "content": "主体：华远制造股份有限公司 | 报告期：2026年第一季度 | 单位：元\n| 项目 | 本期发生额 | 单位 |\n| --- | --- | --- |\n| 营业收入 | 45,600.00 | 万元 |\n| 经营活动现金流净额 | -3,210.50 | 万元 |",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.06,
+              "y0": 0.12,
+              "x1": 0.94,
+              "y1": 0.72
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "华远制造股份有限公司",
+              "evidence_quote": "主体：华远制造股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2026年第一季度",
+              "evidence_quote": "报告期：2026年第一季度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "营业收入",
+              "evidence_quote": "| 营业收入 | 45,600.00 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "45,600.00",
+              "evidence_quote": "| 营业收入 | 45,600.00 | 万元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "万元",
+              "evidence_quote": "| 营业收入 | 45,600.00 | 万元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        },
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "华远制造股份有限公司",
+              "evidence_quote": "主体：华远制造股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2026年第一季度",
+              "evidence_quote": "报告期：2026年第一季度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "经营活动现金流净额",
+              "evidence_quote": "| 经营活动现金流净额 | -3,210.50 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "-3,210.50",
+              "evidence_quote": "| 经营活动现金流净额 | -3,210.50 | 万元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "万元",
+              "evidence_quote": "| 经营活动现金流净额 | -3,210.50 | 万元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "R04",
+      "doc_category": "financial_report",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "table",
+          "section_title": "主要财务指标",
+          "content": "主体：东方能源控股有限公司 | 报告期：2025年半年度 | 单位：元\n| 项目 | 本期发生额 | 单位 |\n| --- | --- | --- |\n| 营业总收入 | 12.50 | 亿元 |",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.06,
+              "y0": 0.12,
+              "x1": 0.94,
+              "y1": 0.72
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "东方能源控股有限公司",
+              "evidence_quote": "主体：东方能源控股有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2025年半年度",
+              "evidence_quote": "报告期：2025年半年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "营业总收入",
+              "evidence_quote": "| 营业总收入 | 12.50 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "12.50",
+              "evidence_quote": "| 营业总收入 | 12.50 | 亿元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "亿元",
+              "evidence_quote": "| 营业总收入 | 12.50 | 亿元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "R05",
+      "doc_category": "financial_report",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "table",
+          "section_title": "主要财务指标",
+          "content": "主体：蓝海集团股份有限公司 | 报告期：2025年度 | 单位：元\n| 项目 | 本期发生额 | 单位 |\n| --- | --- | --- |\n| 营业收入 | 1,000,000.00 | 元 |\n| 华东分部收入 | 500,000.00 | 元 |\n| 华南分部收入 | 450,000.00 | 元 |",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.06,
+              "y0": 0.12,
+              "x1": 0.94,
+              "y1": 0.72
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "蓝海集团股份有限公司",
+              "evidence_quote": "主体：蓝海集团股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2025年度",
+              "evidence_quote": "报告期：2025年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "营业收入",
+              "evidence_quote": "| 营业收入 | 1,000,000.00 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "1,000,000.00",
+              "evidence_quote": "| 营业收入 | 1,000,000.00 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 营业收入 | 1,000,000.00 | 元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": true,
+            "metric_unit": false
+          }
+        },
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "蓝海集团股份有限公司",
+              "evidence_quote": "主体：蓝海集团股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2025年度",
+              "evidence_quote": "报告期：2025年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "华东分部收入",
+              "evidence_quote": "| 华东分部收入 | 500,000.00 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "500,000.00",
+              "evidence_quote": "| 华东分部收入 | 500,000.00 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 华东分部收入 | 500,000.00 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "所属总项",
+              "raw_value": "营业收入",
+              "evidence_quote": "| 营业收入 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        },
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "蓝海集团股份有限公司",
+              "evidence_quote": "主体：蓝海集团股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2025年度",
+              "evidence_quote": "报告期：2025年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "华南分部收入",
+              "evidence_quote": "| 华南分部收入 | 450,000.00 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "450,000.00",
+              "evidence_quote": "| 华南分部收入 | 450,000.00 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 华南分部收入 | 450,000.00 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "所属总项",
+              "raw_value": "营业收入",
+              "evidence_quote": "| 营业收入 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "R06",
+      "doc_category": "financial_report",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "table",
+          "section_title": "主要财务指标",
+          "content": "主体：云帆科技股份有限公司 | 报告期：2024年度 | 单位：元\n| 项目 | 本期发生额 | 单位 |\n| --- | --- | --- |\n| 电商业收入 | 699,379,566.36 | 元 |",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.06,
+              "y0": 0.12,
+              "x1": 0.94,
+              "y1": 0.72
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "云帆科技股份有限公司",
+              "evidence_quote": "主体：云帆科技股份有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2024年度",
+              "evidence_quote": "报告期：2024年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "电商业收入",
+              "evidence_quote": "| 电商业收入 | 699,379,566.36 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "699,379,566.99",
+              "evidence_quote": "| 电商业收入 | 699,379,566.36 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 电商业收入 | 699,379,566.36 | 元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": true,
+            "metric_unit": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "R07",
+      "doc_category": "financial_report",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "table",
+          "section_title": "主要财务指标",
+          "content": "主体：金盾医疗器械股份有限公司 | 报告期：2025年度 | 单位：元\n| 项目 | 本期发生额 | 单位 |\n| --- | --- | --- |\n| 研发费用 | 86,500,000.00 | 元 |",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.06,
+              "y0": 0.12,
+              "x1": 0.94,
+              "y1": 0.72
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "金盾医疗器械股份有限公司",
+              "evidence_quote": "主体：金盾医疗器械股份有限公司",
+              "source_chunk_index": 99
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2025年度",
+              "evidence_quote": "报告期：2025年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "研发费用",
+              "evidence_quote": "费用项：研究与开发支出费用 86,500,000.00",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "86,500,000.00",
+              "evidence_quote": "| 研发费用 | 86,500,000.00 | 元 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 研发费用 | 86,500,000.00 | 元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": true,
+            "fiscal_period": false,
+            "metric_name": true,
+            "metric_value": false,
+            "metric_unit": false
+          }
+        }
+      ]
+    },
+    {
+      "sample_id": "R08",
+      "doc_category": "financial_report",
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "chunk_type": "table",
+          "section_title": "主要财务指标",
+          "content": "主体：明月通信集团有限公司 | 报告期：2025年度 | 单位：元\n| 项目 | 本期发生额 | 单位 |\n| --- | --- | --- |\n| 净利润 | 312,000,000.00 | 元 |",
+          "page_num": 1,
+          "bbox": [
+            {
+              "page": 1,
+              "x0": 0.06,
+              "y0": 0.12,
+              "x1": 0.94,
+              "y1": 0.72
+            }
+          ],
+          "ocr_confidence": null
+        }
+      ],
+      "records": [
+        {
+          "extracted_fields": [
+            {
+              "raw_key": "主体名称",
+              "raw_value": "明月通信集团有限公司",
+              "evidence_quote": "主体：明月通信集团有限公司",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "会计期间",
+              "raw_value": "2025年度",
+              "evidence_quote": "报告期：2025年度",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标名称",
+              "raw_value": "净利润",
+              "evidence_quote": "| 净利润 | 312,000,000.00 |",
+              "source_chunk_index": 0
+            },
+            {
+              "raw_key": "指标数值",
+              "raw_value": "312,000,000.00",
+              "evidence_quote": "| 净利润 | 312,000,000.00 | 元 |",
+              "source_chunk_index": 0,
+              "dual_sampled": true,
+              "second_sample_value": "321,000,000.00"
+            },
+            {
+              "raw_key": "计量单位",
+              "raw_value": "元",
+              "evidence_quote": "| 净利润 | 312,000,000.00 | 元 |",
+              "source_chunk_index": 0
+            }
+          ],
+          "field_is_error": {
+            "entity_name": false,
+            "fiscal_period": false,
+            "metric_name": false,
+            "metric_value": true,
+            "metric_unit": false
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -44,7 +44,7 @@ class Document(Base):
         CheckConstraint("page_count >= 0", name="ck_documents_page_count_nonneg"),
         CheckConstraint(
             "status IN ('PENDING', 'PARSING', 'PARSED', 'EXTRACTING', "
-            "'NEEDS_REVIEW', 'INDEXED', 'FAILED')",
+            "'NEEDS_REVIEW', 'EXTRACTED', 'INDEXED', 'FAILED')",
             name="ck_documents_status",
         ),
         CheckConstraint("length(btrim(storage_path)) > 0", name="ck_documents_storage_path"),

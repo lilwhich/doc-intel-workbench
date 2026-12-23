@@ -1,0 +1,126 @@
+doc_category: financial_report
+target_table: financial_metrics_ledger
+version: "1.0"
+
+gating_policy:
+  min_fuzzy_score: 0.85
+  min_ocr_confidence: 0.80
+  dual_sample_fields:
+    - metric_value
+    - fiscal_period
+    - metric_unit
+
+fields:
+  entity_name:
+    aliases:
+      - 主体名称
+      - 公司名称
+      - 报告主体
+      - 分部名称
+      - Entity Name
+      - Company Name
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - normalize_cn_brackets
+    validators:
+      - type: min_length
+        min: 2
+      - type: max_length
+        max: 200
+
+  fiscal_period:
+    aliases:
+      - 会计期间
+      - 报告期
+      - 报告期间
+      - 财务周期
+      - Fiscal Period
+      - Period
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - normalize_fiscal_period
+    validators:
+      - type: regex
+        pattern: "^\\d{4}-(FY|H[12]|Q[1-4]|(0[1-9]|1[0-2]))$"
+        message: "会计期间标准化格式不合法（应为 YYYY-FY / YYYY-H1 / YYYY-Q1 / YYYY-MM）"
+
+  metric_name:
+    aliases:
+      - 指标名称
+      - 财务指标
+      - 科目名称
+      - 项目
+      - Metric Name
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - normalize_cn_brackets
+    validators:
+      - type: min_length
+        min: 1
+      - type: max_length
+        max: 200
+
+  metric_value:
+    aliases:
+      - 指标数值
+      - 数值
+      - 金额
+      - 本期发生额
+      - 期末余额
+      - Metric Value
+      - Value
+    required: true
+    transient: false
+    cleaners:
+      - strip_whitespace
+      - parse_metric_number
+    validators:
+      - type: decimal_range
+        min: "-999999999999999.9999"
+        max: "999999999999999.9999"
+        message: "财务指标数值超出合法范围"
+
+  metric_unit:
+    aliases:
+      - 计量单位
+      - 单位
+      - Unit
+      - Metric Unit
+    required: false
+    transient: false
+    default: CNY
+    cleaners:
+      - strip_whitespace
+      - normalize_metric_unit
+    validators:
+      - type: max_length
+        max: 32
+
+  parent_metric:
+    aliases:
+      - 所属总项
+      - 父级指标
+      - 上级指标
+      - 合计指标
+      - Parent Metric
+    required: false
+    transient: true
+    cleaners:
+      - strip_whitespace
+      - normalize_cn_brackets
+    validators:
+      - type: max_length
+        max: 200
+
+cross_field_rules:
+  - name: report_component_sum_tolerance
+    type: component_sum_tolerance
+    max_relative_diff: "0.01"
+    target_field: metric_value
+    message: "报表总计项与同实体同周期分项之和偏差超过 1%"

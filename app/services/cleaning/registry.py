@@ -1,0 +1,423 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+
+import cn2an
+
+CleanerFunc = Callable[[str], str]
+
+_WHITESPACE_RE = re.compile(r"\s+")
+_CURRENCY_PREFIX_RE = re.compile(
+    r"^(?:人民币|RMB|CNY|USD|EUR|HKD|JPY|US\$|HK\$|[¥￥$€])+\s*",
+    re.IGNORECASE,
+)
+_CURRENCY_SUFFIX_RE = re.compile(r"(?:人民币|RMB|CNY|元整|圆整|元正|圆正|元|圆)$", re.IGNORECASE)
+_NUMERIC_AMOUNT_RE = re.compile(
+    r"^(?P<sign>[+-]?)\s*(?P<num>\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*"
+    r"(?P<scale>亿元|亿|万元|万|千元|千)?\s*(?:元|圆|人民币|RMB|CNY)?$",
+    re.IGNORECASE,
+)
+_CHINESE_NUM_CHARS = set("零〇一二三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億两")
+_CHINESE_AMOUNT_RE = re.compile(
+    r"^(?P<int_part>[零〇一二三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億两]+)?"
+    r"(?:(?:元|圆)(?:整|正)?)?"
+    r"(?:零)?(?:(?P<jiao>[零〇一二三四五六七八九壹贰叁肆伍陆柒捌玖])角)?"
+    r"(?:零)?(?:(?P<fen>[零〇一二三四五六七八九壹贰叁肆伍陆柒捌玖])分)?"
+    r"(?:整|正)?$"
+)
+_CHINESE_DIGIT_MAP: dict[str, int] = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "壹": 1,
+    "贰": 2,
+    "叁": 3,
+    "肆": 4,
+    "伍": 5,
+    "陆": 6,
+    "柒": 7,
+    "捌": 8,
+    "玖": 9,
+}
+
+_DATE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?$"),
+    re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$"),
+    re.compile(r"^(\d{4})(\d{2})(\d{2})$"),
+)
+
+_CN_PERCENT_RE = re.compile(
+    r"^百分之([零〇一二三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟点\.0-9]+)$"
+)
+_PCT_NUMERIC_RE = re.compile(r"^(?P<sign>[+-]?)(?P<num>\d+(?:\.\d+)?)\s*%$")
+_PLAIN_DECIMAL_RE = re.compile(r"^(?P<sign>[+-]?)(?P<num>\d+(?:\.\d+)?)$")
+
+_QUARTER_MAP: dict[str, str] = {
+    "1": "Q1",
+    "一": "Q1",
+    "壹": "Q1",
+    "2": "Q2",
+    "二": "Q2",
+    "贰": "Q2",
+    "3": "Q3",
+    "三": "Q3",
+    "叁": "Q3",
+    "4": "Q4",
+    "四": "Q4",
+    "肆": "Q4",
+}
+
+_TWO_DECIMALS = Decimal("0.01")
+_FOUR_DECIMALS = Decimal("0.0001")
+
+
+def strip_whitespace(value: str) -> str:
+    """去除首尾空白并将内部连续空白折叠为单个空格。"""
+    return _WHITESPACE_RE.sub(" ", value).strip()
+
+
+def normalize_cn_brackets(value: str) -> str:
+    """将半角圆括号统一为中文全角括号，保持企业名称与条款表述一致。"""
+    return value.replace("(", "（").replace(")", "）")
+
+
+def to_upper_ascii(value: str) -> str:
+    """去除内部空格并将 ASCII 字母转为大写（用于合同编号等）。"""
+    return re.sub(r"\s+", "", value).upper()
+
+
+def _parse_chinese_integer_to_decimal(text: str) -> Decimal:
+    """借助 cn2an 将中文大写/小写整数安全转为精确 Decimal（严禁使用 float）。"""
+    normalized = text.replace("〇", "零").replace("萬", "万").replace("億", "亿")
+    if not normalized or not all(ch in _CHINESE_NUM_CHARS for ch in normalized):
+        raise ValueError(f"无法解析中文金额整数部分：{text}")
+    try:
+        converted = cn2an.cn2an(normalized, "smart")
+    except Exception as exc:
+        raise ValueError(f"中文数字解析失败：{text}") from exc
+    if isinstance(converted, int):
+        return Decimal(converted)
+    # 若返回小数，先通过精确字符串转换
+    try:
+        return Decimal(str(converted))
+    except InvalidOperation as exc:
+        raise ValueError(f"中文数字转换 Decimal 失败：{text}") from exc
+
+
+def _parse_amount_to_decimal(
+    raw: str,
+    *,
+    allow_negative: bool,
+    quantize_exp: Decimal,
+) -> Decimal:
+    text = strip_whitespace(raw)
+    if not text:
+        raise ValueError("金额文本为空")
+
+    # 会计括号表示负数，例如 (1,234.56) 或 （1,234.56）
+    is_accounting_neg = False
+    if (text.startswith("(") and text.endswith(")")) or (
+        text.startswith("（") and text.endswith("）")
+    ):
+        is_accounting_neg = True
+        text = text[1:-1].strip()
+
+    # 剥离币种前缀与常见装饰词
+    text = re.sub(r"^(?:大写|小写|计|合计|总计)[:：]?\s*", "", text)
+    text = _CURRENCY_PREFIX_RE.sub("", text).strip()
+    if not text:
+        raise ValueError(f"无法解析金额：{raw}")
+
+    # 严禁多个符号或非法负号（如 --100, +-50, 100-50）
+    if re.search(r"[+-]{2,}", text):
+        raise ValueError(f"金额包含非法符号：{raw}")
+
+    if is_accounting_neg:
+        if text.startswith(("+", "-")):
+            raise ValueError(f"金额符号重复冲突：{raw}")
+        text = f"-{text}"
+
+    # 1. 尝试阿拉伯数字（支持千分位 + 万元/亿元换算）
+    num_match = _NUMERIC_AMOUNT_RE.match(text)
+    if num_match:
+        sign = num_match.group("sign")
+        if sign == "-" and not allow_negative:
+            raise ValueError(f"金额不允许为负数：{raw}")
+        num_str = num_match.group("num").replace(",", "")
+        try:
+            amount = Decimal(num_str)
+        except InvalidOperation as exc:
+            raise ValueError(f"无法解析数字金额：{raw}") from exc
+
+        scale = (num_match.group("scale") or "").strip()
+        if scale in {"亿", "亿元"}:
+            amount *= Decimal("100000000")
+        elif scale in {"万", "万元"}:
+            amount *= Decimal("10000")
+        elif scale in {"千", "千元"}:
+            amount *= Decimal("1000")
+
+        if sign == "-":
+            amount = -amount
+        return amount.quantize(quantize_exp, rounding=ROUND_HALF_UP)
+
+    # 2. 尝试中文大写/小写金额（如 人民币壹佰贰拾捌万伍仟元整、壹佰元伍角叁分）
+    cn_sign = Decimal("1")
+    cn_text = re.sub(r"\s+", "", text)
+    if cn_text.startswith(("负", "-")):
+        if not allow_negative:
+            raise ValueError(f"金额不允许为负数：{raw}")
+        cn_sign = Decimal("-1")
+        cn_text = cn_text[1:]
+
+    # 去掉“万元整”里的特殊组合：例如 “壹佰贰拾捌万伍仟元整” -> 正常进正则；
+    # 若为 “伍佰万元整” -> int_part="伍佰万"，也能正常进正则
+    cn_match = _CHINESE_AMOUNT_RE.match(cn_text)
+    if cn_match and (
+        cn_match.group("int_part") or cn_match.group("jiao") or cn_match.group("fen")
+    ):
+        total = Decimal("0")
+        int_part = cn_match.group("int_part")
+        if int_part:
+            total += _parse_chinese_integer_to_decimal(int_part)
+        jiao = cn_match.group("jiao")
+        if jiao:
+            total += Decimal(_CHINESE_DIGIT_MAP[jiao]) * Decimal("0.1")
+        fen = cn_match.group("fen")
+        if fen:
+            total += Decimal(_CHINESE_DIGIT_MAP[fen]) * Decimal("0.01")
+        total *= cn_sign
+        return total.quantize(quantize_exp, rounding=ROUND_HALF_UP)
+
+    raise ValueError(f"无法解析金额文本：{raw}")
+
+
+def parse_cn_or_numeric_amount(value: str) -> str:
+    """
+    合同金额纯函数清洗器：
+    兼容千分位、币种符号、万/亿单位换算与中文大写金额，输出精确到 0.01 元的 Decimal 字符串。
+    严禁负数、非法负号或乱码。
+    """
+    dec = _parse_amount_to_decimal(value, allow_negative=False, quantize_exp=_TWO_DECIMALS)
+    return format(dec, "f")
+
+
+def parse_metric_number(value: str) -> str:
+    """
+    财务报表指标数值清洗器：
+    兼容千分位、负数、会计括号负数、万/亿换算，输出精确到 0.0001 的 Decimal 字符串。
+    """
+    dec = _parse_amount_to_decimal(value, allow_negative=True, quantize_exp=_FOUR_DECIMALS)
+    return format(dec, "f")
+
+
+def raw_amount_has_scale_unit(raw_value: str | None) -> bool:
+    """判断原始数值字符串自身是否已内嵌 万/亿/千 量级后缀，避免二次乘数放大。"""
+    if not raw_value:
+        return False
+    return bool(re.search(r"[万亿千]", raw_value))
+
+
+def detect_monetary_unit_multiplier(raw_unit: str | None) -> tuple[Decimal, str] | None:
+    """
+    识别财务报表计量单位对应的基准换算倍数（以 CNY 为基准）。
+    返回 (multiplier, normalized_unit)；若非金额型单位返回 None。
+    """
+    if not raw_unit:
+        return None
+    compact = re.sub(r"\s+", "", raw_unit).upper()
+    if compact in {"亿元", "亿元人民币", "亿RMB", "亿CNY", "人民币亿元"}:
+        return Decimal("100000000"), "CNY"
+    if compact in {"万元", "万元人民币", "万RMB", "万CNY", "人民币万元"}:
+        return Decimal("10000"), "CNY"
+    if compact in {"千元", "千元人民币", "人民币千元"}:
+        return Decimal("1000"), "CNY"
+    if compact in {"元", "圆", "人民币", "人民币元", "RMB", "CNY", "¥", "￥"}:
+        return Decimal("1"), "CNY"
+    return None
+
+
+def parse_cn_date(value: str) -> str:
+    """解析常见中文与分隔符日期为标准 ISO YYYY-MM-DD，拒绝不存在的日历日期。"""
+    text = strip_whitespace(value)
+    if not text:
+        raise ValueError("日期文本为空")
+
+    for pattern in _DATE_PATTERNS:
+        m = pattern.match(text)
+        if m:
+            year = int(m.group(1))
+            month = int(m.group(2))
+            day = int(m.group(3))
+            try:
+                parsed = date(year, month, day)
+            except ValueError as exc:
+                raise ValueError(f"非法日历日期：{value}") from exc
+            return parsed.isoformat()
+
+    raise ValueError(f"无法解析日期格式：{value}")
+
+
+def parse_percentage_to_decimal(value: str) -> str:
+    """
+    税率/比率纯函数清洗器：
+    兼容 6%、13.0%、百分之六、百分之十三、0.06 等写法，统一标准化为 4 位小数 Decimal。
+    """
+    text = re.sub(r"\s+", "", value)
+    if not text:
+        raise ValueError("税率/比率文本为空")
+
+    pct_match = _PCT_NUMERIC_RE.match(text)
+    if pct_match:
+        if pct_match.group("sign") == "-":
+            raise ValueError(f"税率不能为负数：{value}")
+        raw_num = Decimal(pct_match.group("num"))
+        dec = raw_num / Decimal("100")
+        if dec < Decimal("0") or dec > Decimal("1"):
+            raise ValueError(f"税率超出 [0, 1] 合法范围：{value}")
+        return format(dec.quantize(_FOUR_DECIMALS, rounding=ROUND_HALF_UP), "f")
+
+    cn_match = _CN_PERCENT_RE.match(text)
+    if cn_match:
+        body = cn_match.group(1).replace("〇", "零")
+        if "点" in body:
+            int_s, frac_s = body.split("点", 1)
+            int_val = _parse_chinese_integer_to_decimal(int_s) if int_s else Decimal("0")
+            frac_digits = "".join(
+                str(_CHINESE_DIGIT_MAP[c]) for c in frac_s if c in _CHINESE_DIGIT_MAP
+            )
+            if len(frac_digits) != len(frac_s):
+                raise ValueError(f"无法解析中文百分比小数部分：{value}")
+            raw_num = Decimal(f"{int_val}.{frac_digits}")
+        elif re.fullmatch(r"\d+(?:\.\d+)?", body):
+            raw_num = Decimal(body)
+        else:
+            raw_num = _parse_chinese_integer_to_decimal(body)
+        dec = raw_num / Decimal("100")
+        if dec < Decimal("0") or dec > Decimal("1"):
+            raise ValueError(f"税率超出 [0, 1] 合法范围：{value}")
+        return format(dec.quantize(_FOUR_DECIMALS, rounding=ROUND_HALF_UP), "f")
+
+    plain_match = _PLAIN_DECIMAL_RE.match(text)
+    if plain_match:
+        if plain_match.group("sign") == "-":
+            raise ValueError(f"税率不能为负数：{value}")
+        dec = Decimal(plain_match.group("num"))
+        if dec < Decimal("0") or dec > Decimal("1"):
+            raise ValueError(f"小数字面税率超出 [0, 1] 合法范围：{value}")
+        return format(dec.quantize(_FOUR_DECIMALS, rounding=ROUND_HALF_UP), "f")
+
+    raise ValueError(f"无法解析税率/比率：{value}")
+
+
+def normalize_currency(value: str) -> str:
+    text = re.sub(r"\s+", "", value).upper()
+    if text in {"人民币", "RMB", "CNY", "元", "圆", "¥", "￥"}:
+        return "CNY"
+    if text in {"美元", "美金", "USD", "$", "US$"}:
+        return "USD"
+    if text in {"欧元", "EUR", "€"}:
+        return "EUR"
+    if text in {"港币", "港元", "HKD", "HK$"}:
+        return "HKD"
+    if text in {"日元", "JPY"}:
+        return "JPY"
+    return text
+
+
+def normalize_fiscal_period(value: str) -> str:
+    """
+    报表周期标准化：
+    - 2025年度 / 2025年报 / 2025年 / 2025-FY / FY2025 -> 2025-FY
+    - 2026年第一季度 / 2026Q1 / 2026-Q1 -> 2026-Q1
+    - 2025年半年度 / 2025年中报 / 2025H1 -> 2025-H1
+    - 2026年03月 / 2026-03 -> 2026-03
+    """
+    text = re.sub(r"\s+", "", value).upper()
+    if not text:
+        raise ValueError("会计期间为空")
+
+    # 季度：2026年第一季度 / 2026年1季度 / 2026Q1 / 2026-Q1
+    q_cn = re.fullmatch(r"(\d{4})年?第?([1-4一二三四壹贰叁肆])季度?", text)
+    if q_cn:
+        return f"{q_cn.group(1)}-{_QUARTER_MAP[q_cn.group(2)]}"
+    q_en = re.fullmatch(r"(\d{4})[-_/]?Q([1-4])", text)
+    if q_en:
+        return f"{q_en.group(1)}-Q{q_en.group(2)}"
+
+    # 半年度
+    h1 = re.fullmatch(r"(\d{4})(?:年半年度|年中报|年上半年|上半年|半年度|[-_/]?H1)", text)
+    if h1:
+        return f"{h1.group(1)}-H1"
+    h2 = re.fullmatch(r"(\d{4})(?:年下半年|下半年|[-_/]?H2)", text)
+    if h2:
+        return f"{h2.group(1)}-H2"
+
+    # 月度
+    m_match = re.fullmatch(r"(\d{4})(?:年|[-/.])(\d{1,2})月?", text)
+    if m_match:
+        month = int(m_match.group(2))
+        if 1 <= month <= 12:
+            return f"{m_match.group(1)}-{month:02d}"
+        raise ValueError(f"非法月份期间：{value}")
+
+    # 年度
+    fy = re.fullmatch(r"(?:(\d{4})(?:年年度|年度|年报|年|[-_/]?FY)|FY[-_/]?(\d{4}))", text)
+    if fy:
+        year = fy.group(1) or fy.group(2)
+        return f"{year}-FY"
+
+    raise ValueError(f"无法解析会计期间：{value}")
+
+
+def normalize_metric_unit(value: str) -> str:
+    """报表计量单位归一化：人民币金额型单位统一映射为基准单位 CNY。"""
+    text = strip_whitespace(value)
+    if not text:
+        return "CNY"
+    monetary = detect_monetary_unit_multiplier(text)
+    if monetary is not None:
+        return monetary[1]
+
+    compact = re.sub(r"\s+", "", text)
+    if compact in {"%", "％", "百分比", "百分点"}:
+        return "%"
+    if compact in {"元/股", "人民币元/股"}:
+        return "CNY/SHARE"
+    if compact in {"股", "万股"}:
+        return "SHARES"
+    if compact in {"人", "名"}:
+        return "HEADCOUNT"
+    return compact.upper()
+
+
+CLEANER_REGISTRY: dict[str, CleanerFunc] = {
+    "strip_whitespace": strip_whitespace,
+    "normalize_cn_brackets": normalize_cn_brackets,
+    "to_upper_ascii": to_upper_ascii,
+    "parse_cn_or_numeric_amount": parse_cn_or_numeric_amount,
+    "parse_metric_number": parse_metric_number,
+    "parse_cn_date": parse_cn_date,
+    "parse_percentage_to_decimal": parse_percentage_to_decimal,
+    "normalize_currency": normalize_currency,
+    "normalize_fiscal_period": normalize_fiscal_period,
+    "normalize_metric_unit": normalize_metric_unit,
+}
+
+
+def get_cleaner(name: str) -> CleanerFunc:
+    func = CLEANER_REGISTRY.get(name)
+    if func is None:
+        raise KeyError(f"未注册的清洗器：{name}")
+    return func

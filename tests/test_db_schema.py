@@ -31,14 +31,36 @@ def _valid_hash(seed: str) -> str:
 @pytest.mark.asyncio
 async def test_migration_is_idempotent_and_creates_all_8_tables(pg_test_db_url: str) -> None:
     settings = get_settings()
-    # 重复执行迁移必须幂等成功
+    # 重复执行迁移必须幂等成功（001 + 002）
     applied = await apply_migrations(pg_test_db_url, settings.migrations_dir)
     assert "001_init.sql" in applied
+    assert "002_add_extracted_status.sql" in applied
 
     status = await check_schema(pg_test_db_url)
     assert status["ok"] is True
     assert status["missing"] == []
     assert set(EXPECTED_TABLES).issubset(set(status["existing"]))  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_accept_extracted_document_status(db_manager: DatabaseManager) -> None:
+    async with db_manager.session_factory() as session, session.begin():
+        session.add(
+            Document(
+                file_name="extracted.pdf",
+                file_type="pdf",
+                file_hash=_valid_hash("9"),
+                doc_category="contract",
+                file_size_bytes=256,
+                status="EXTRACTED",
+                storage_path="/tmp/extracted.pdf",
+            )
+        )
+    async with db_manager.session_factory() as session:
+        doc = (
+            await session.execute(select(Document).where(Document.file_hash == _valid_hash("9")))
+        ).scalar_one()
+        assert doc.status == "EXTRACTED"
 
 
 @pytest.mark.asyncio
