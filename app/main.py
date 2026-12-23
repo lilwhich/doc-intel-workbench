@@ -15,6 +15,11 @@ from app.api.routes_traces import router as traces_router
 from app.config import Settings, get_settings
 from app.db.session import DatabaseManager, get_db_manager, set_db_manager
 from app.errors import AppError
+from app.services.agent.llm_tools_client import (
+    GeminiToolCallingClient,
+    ToolCallingProvider,
+)
+from app.services.agent.runner import AgentRunner
 from app.services.extraction.llm_client import StructuredLLMClient
 from app.services.extraction.pipeline import ExtractionPipeline
 from app.services.ingestion.ocr_router import OCRProvider
@@ -45,6 +50,7 @@ def create_app(
     embedding_provider: EmbeddingProvider | None = None,
     rerank_provider: RerankProvider | None = None,
     chat_client: ChatGenerationProvider | None = None,
+    tool_client: ToolCallingProvider | None = None,
     enable_indexing: bool | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
@@ -54,6 +60,7 @@ def create_app(
         eff_embedding = embedding_provider or OpenAIEmbeddingClient.from_settings(cfg)
         eff_rerank = rerank_provider or HTTPRerankClient.from_settings(cfg)
         eff_chat = chat_client or GeminiChatClient.from_settings(cfg)
+        eff_tool_client = tool_client or GeminiToolCallingClient.from_settings(cfg)
 
         index_manager = IndexManager(
             session_factory=manager.session_factory,
@@ -71,6 +78,13 @@ def create_app(
             session_factory=manager.session_factory,
             retriever=hybrid_retriever,
             chat_client=eff_chat,
+            settings=cfg,
+            citation_verifier=citation_verifier,
+        )
+        agent_runner = AgentRunner(
+            session_factory=manager.session_factory,
+            retriever=hybrid_retriever,
+            tool_client=eff_tool_client,
             settings=cfg,
             citation_verifier=citation_verifier,
         )
@@ -130,6 +144,7 @@ def create_app(
             "index_manager": index_manager,
             "hybrid_retriever": hybrid_retriever,
             "rag_service": rag_service,
+            "agent_runner": agent_runner,
         }
 
     def _attach_state(target_app: FastAPI, services: dict[str, object]) -> None:
@@ -152,7 +167,7 @@ def create_app(
 
     app = FastAPI(
         title=cfg.app_name,
-        version="0.3.0",
+        version="0.4.0",
         debug=cfg.debug,
         lifespan=lifespan,
     )

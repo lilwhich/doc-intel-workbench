@@ -94,10 +94,13 @@ def _normalize_source_for_numeric_check(raw_content: str) -> str:
 def _check_numeric_anchoring(
     claim_sentence: str,
     combined_raw_content: str,
+    *,
+    metadata_year_text: str = "",
 ) -> tuple[bool, str | None]:
     """
     关键数字硬核验：
-    仅针对原始 content（不含 context_prefix），校验陈述句中的日期、百分比、编码与金额数字。
+    金额、百分比、完整日期与编号 100% 仅针对原始 content（不含 context_prefix）；
+    仅对孤立 4 位报告年份（如 2024年）允许回退匹配 section_title / file_name。
     """
     norm_claim = unicodedata.normalize("NFKC", claim_sentence)
     norm_source = _normalize_source_for_numeric_check(combined_raw_content)
@@ -172,13 +175,13 @@ def _check_numeric_anchoring(
         unit = num_m.group(2) or ""
         plain = raw_num.replace(",", "")
 
-        # 孤立 4 位年份（如 “2024年...”）：若原文表格正文未写年份（仅写在章节/标题中），不因此误杀
-        if (
-            not unit
-            and re.fullmatch(r"(?:19|20)\d{2}", plain)
-            and not source_has_four_digit_year
-        ):
-            continue
+        # 孤立 4 位报告年份（如 “2024年年报”）：允许在原文无年份时放行，
+        # 或回退匹配 section_title/file_name（完整日期、金额、百分比、编号仍 100% 仅查原文）
+        if not unit and re.fullmatch(r"(?:19|20)\d{2}", plain):
+            if not source_has_four_digit_year:
+                continue
+            if metadata_year_text and plain in metadata_year_text:
+                continue
 
         if _number_matches_source(plain, unit, compact_source):
             continue
@@ -310,6 +313,10 @@ class CitationVerifier:
             ]
             # 同句并列 [Ci][Cj] 共享合并原文（严格仅 raw content，不含 context_prefix）
             combined_raw_content = "\n".join(ev.content for ev in valid_in_sentence)
+            # 仅用于孤立 4 位报告年份的元数据锚定（严禁用于金额/日期/百分比/词面模糊打分）
+            combined_meta_year_text = "\n".join(
+                f"{ev.section_title} {ev.file_name}" for ev in valid_in_sentence
+            )
 
             for key in dict.fromkeys(cite_keys):
                 dedup_sig = (key, claim_text)
@@ -336,8 +343,12 @@ class CitationVerifier:
                     )
                     continue
 
-                # 1. 关键数字硬核验（仅对原始 content）
-                num_ok, num_err = _check_numeric_anchoring(claim_text, combined_raw_content)
+                # 1. 关键数字硬核验（金额/完整日期/百分比/编号严格仅对原始 content）
+                num_ok, num_err = _check_numeric_anchoring(
+                    claim_text,
+                    combined_raw_content,
+                    metadata_year_text=combined_meta_year_text,
+                )
                 # 2. 词面模糊锚定分（仅对原始 content）
                 score_single = _compute_sentence_grounding_score(claim_text, ev.content)
                 score_combined = (

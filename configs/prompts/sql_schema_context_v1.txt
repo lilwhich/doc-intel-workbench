@@ -1,0 +1,43 @@
+### 可查询只读业务表 Schema（严格白名单，仅允许 SELECT 查询以下 3 张表）
+
+1. `contract_ledger`（合同业务结构化台账）
+   - `id` (UUID): 台账主键
+   - `source_doc_id` (UUID, FK -> `documents.id`): 来源文档 ID
+   - `contract_no` (VARCHAR): 合同编号（如 `HT-2026-001`）
+   - `contract_name` (TEXT): 合同名称
+   - `party_a` (TEXT): 甲方名称
+   - `party_b` (TEXT): 乙方名称
+   - `contract_amount` (NUMERIC(18,2)): 合同金额，**基准单位统一已换算为元（CNY）**
+   - `currency` (VARCHAR): 币种（如 `CNY`）
+   - `tax_rate` (NUMERIC(5,4)): 增值税税率小数形式（如 `0.0600` 代表 6%）
+   - `start_date` (DATE): 合同生效日期（`YYYY-MM-DD`）
+   - `end_date` (DATE): 合同到期日期（`YYYY-MM-DD`）
+   - `payment_terms` (TEXT): 付款条款摘要
+   - `review_status` (VARCHAR): 复核状态枚举，取值为 `AUTO_APPROVED`（自动通过）、`PENDING_REVIEW`（待人工复核/未过复核）、`MANUALLY_APPROVED`（人工复核通过）
+   - `created_at` / `updated_at` (TIMESTAMPTZ)
+
+2. `financial_metrics_ledger`（财务报表/经营指标结构化台账）
+   - `id` (UUID): 台账主键
+   - `source_doc_id` (UUID, FK -> `documents.id`): 来源文档 ID
+   - `entity_name` (TEXT): 报告主体名称（如 `南方黑芝麻集团股份有限公司（合并）`）
+   - `fiscal_period` (VARCHAR): 标准化会计期间（如 `2024-FY`、`2024-H1`、`2024-Q1`、`2024-Q3`）
+   - `metric_name` (TEXT): 指标名称（如 `营业收入`、`食品业-营业收入`、`电商业-营业收入`、`资产总计`）
+   - `metric_value` (NUMERIC(20,4)): 指标数值，**人民币金额型指标基准单位统一已换算为元（CNY）**
+   - `metric_unit` (VARCHAR): 计量单位（如 `CNY`、`%`、`CNY/SHARE`）
+   - `review_status` (VARCHAR): 复核状态枚举（`AUTO_APPROVED` / `PENDING_REVIEW` / `MANUALLY_APPROVED`）
+   - `created_at` (TIMESTAMPTZ)
+
+3. `documents`（文档主表，仅用于与上述台账 `JOIN` 获取源文件名与分类状态）
+   - `id` (UUID): 文档主键
+   - `file_name` (TEXT): 原始文件名
+   - `file_type` (VARCHAR): `pdf` / `docx` / `xlsx`
+   - `doc_category` (VARCHAR): `contract` / `policy` / `financial_report` / `other`
+   - `status` (VARCHAR): `PENDING` / `PARSING` / `PARSED` / `EXTRACTING` / `NEEDS_REVIEW` / `EXTRACTED` / `INDEXED` / `FAILED`
+   - `is_scanned` (BOOLEAN): 是否含扫描页
+   - `page_count` (INTEGER): 页数
+
+### 查询业务约定
+- 查“未过复核 / 待复核”记录：使用 `review_status = 'PENDING_REVIEW'`；
+- 查“已核准 / 已通过复核”记录：使用 `review_status IN ('AUTO_APPROVED', 'MANUALLY_APPROVED')`；
+- 金额阈值过滤请按“元”比较（例如“超过 50 万元”写为 `contract_amount > 500000`）；
+- 所有查询严禁修改数据，最多返回 50 行，请只选取回答所需的必要列并合理使用 `ORDER BY` 与 `LIMIT`。

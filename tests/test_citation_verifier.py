@@ -237,3 +237,76 @@ def test_duplicate_cite_key_one_pass_one_fail_merges_to_failed_with_reasons() ->
     assert merged.verified is False
     assert "NUMERIC_MISMATCH_IN_SOURCE" in (merged.drop_reason or "")
     assert "799,379,566.36" in (merged.drop_reason or "")
+
+
+def test_isolated_report_year_anchors_metadata_while_dates_amounts_stay_strict() -> None:
+    """M2.5 备忘回归：原文仅有签署年份 2025，章节含 2024 年年度财务报告，问句提及 2024年年报应放行；
+    但完整日期与金额篡改仍须 100% 严格拦截。
+    """
+    ev_audit = RetrievedEvidence(
+        cite_key="C2",
+        chunk_id=uuid.uuid4(),
+        doc_id=uuid.uuid4(),
+        file_name="黑芝麻年报-精华版11页.pdf",
+        doc_category="financial_report",
+        chunk_type="table",
+        page_num=1,
+        section_title="2024 年年度财务报告 / 一、审计报告",
+        context_prefix=(
+            "[文件: 黑芝麻年报-精华版11页.pdf | "
+            "章节: 2024 年年度财务报告 / 一、审计报告 | 页码: P1]"
+        ),
+        content=(
+            "| 审计意见类型 | 带强调事项段的无保留意见 |\n"
+            "| --- | --- |\n"
+            "| 审计报告签署日期 | 2025年04月24日 |\n"
+            "| 审计机构名称 | 永拓会计师事务所（特殊普通合伙） |\n"
+            "| 审计报告文号 | 永证审字（2025）第110019号 |"
+        ),
+        bbox=[{"page": 1, "x0": 0.086, "y0": 0.251, "x1": 0.896, "y1": 0.348}],
+        rerank_score=0.87,
+    )
+    verifier = CitationVerifier(min_fuzzy_score=0.55)
+
+    # 1. 正向：2024 来自 section_title，实体与审计意见完全吻合 -> 放行通过
+    ok = verifier.verify(
+        answer_text=(
+            "南方黑芝麻2024年年报的审计机构名称为永拓会计师事务所（特殊普通合伙）[C2]，"
+            "审计意见类型为带强调事项段的无保留意见[C2]。"
+        ),
+        evidences=[ev_audit],
+    )
+    assert ok.verified_count == 1
+    assert ok.dropped_count == 0
+    assert ok.citations[0].verified is True
+
+    # 2. 负面：完整日期篡改（2025年04月24日 -> 2025年05月01日）必须 100% 拦截
+    bad_date = verifier.verify(
+        answer_text="永拓会计师事务所于2025年05月01日签署带强调事项段的无保留意见审计报告[C2]。",
+        evidences=[ev_audit],
+    )
+    assert bad_date.verified_count == 0
+    assert bad_date.dropped_count == 1
+    assert "NUMERIC_MISMATCH_IN_SOURCE" in (bad_date.citations[0].drop_reason or "")
+
+    # 3. 负面：伪造既不在原文也不在标题的孤立年份（2021）必须拦截
+    bad_year = verifier.verify(
+        answer_text="南方黑芝麻2021年年报审计机构为永拓会计师事务所（特殊普通合伙）[C2]。",
+        evidences=[ev_audit],
+    )
+    assert bad_year.verified_count == 0
+    assert bad_year.dropped_count == 1
+
+    # 4. 负面：金额篡改仍严格 100% 拦截（即使 section_title 含 2024）
+    ev_rev = _make_evidence(
+        "C1",
+        "公司实现营业收入 246,451.10 万元。",
+        page_num=2,
+    )
+    bad_amt = verifier.verify(
+        answer_text="公司实现营业收入 246,999.10 万元 [C1]。",
+        evidences=[ev_rev],
+    )
+    assert bad_amt.verified_count == 0
+    assert bad_amt.dropped_count == 1
+    assert "NUMERIC_MISMATCH_IN_SOURCE" in (bad_amt.citations[0].drop_reason or "")
