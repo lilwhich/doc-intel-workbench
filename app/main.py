@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.api.documents import router as documents_router
 from app.api.routes_chat import router as chat_router
@@ -14,7 +15,7 @@ from app.api.routes_review import router as review_router
 from app.api.routes_traces import router as traces_router
 from app.config import Settings, get_settings
 from app.db.session import DatabaseManager, get_db_manager, set_db_manager
-from app.errors import AppError
+from app.errors import AppError, NotFoundError
 from app.services.agent.llm_tools_client import (
     GeminiToolCallingClient,
     ToolCallingProvider,
@@ -22,6 +23,7 @@ from app.services.agent.llm_tools_client import (
 from app.services.agent.runner import AgentRunner
 from app.services.extraction.llm_client import StructuredLLMClient
 from app.services.extraction.pipeline import ExtractionPipeline
+from app.services.ingestion.file_validator import ensure_path_within_dir
 from app.services.ingestion.ocr_router import OCRProvider
 from app.services.ingestion.pipeline import IngestionPipeline
 from app.services.retrieval.citation_verifier import CitationVerifier
@@ -221,6 +223,38 @@ def create_app(
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
         return {"status": "ok", "app": cfg.app_name}
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    _static_mime_map: dict[str, str] = {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".json": "application/json; charset=utf-8",
+    }
+
+    @app.get("/", include_in_schema=False)
+    async def serve_frontend_index() -> FileResponse:
+        index_path = (cfg.frontend_dir / "index.html").resolve()
+        if not index_path.is_file():
+            raise NotFoundError("前端入口文件不存在")
+        return FileResponse(index_path, media_type="text/html; charset=utf-8")
+
+    @app.get("/static/{asset_path:path}", include_in_schema=False)
+    async def serve_frontend_asset(asset_path: str) -> FileResponse:
+        if not asset_path or "\x00" in asset_path or "\\" in asset_path or ".." in asset_path:
+            raise NotFoundError("非法的静态资源路径")
+        frontend_root = cfg.frontend_dir.resolve()
+        candidate = ensure_path_within_dir(frontend_root / Path(asset_path), frontend_root)
+        if not candidate.is_file():
+            raise NotFoundError("静态资源不存在")
+        media_type = _static_mime_map.get(candidate.suffix.lower())
+        return FileResponse(candidate, media_type=media_type)
 
     app.include_router(documents_router, prefix="/api/v1")
     app.include_router(review_router, prefix="/api/v1")
