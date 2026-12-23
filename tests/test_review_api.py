@@ -117,6 +117,7 @@ async def _seed_needs_review_contract(
         ]
     }
     settings = Settings(
+        _env_file=None,
         database_url=pg_test_db_url,
         upload_dir=tmp_path / "uploads",
         chroma_persist_dir=tmp_path / "chroma",

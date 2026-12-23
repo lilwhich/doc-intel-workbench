@@ -62,7 +62,7 @@ class Settings(BaseSettings):
 
     # 模型 API 配置（全走外部 API，严禁在本地加载重型模型）
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_base_url: str = "https://generativelanguage.googleapis.com"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     )
     embedding_api_key: str = ""
     embedding_model: str = "BAAI/bge-m3"
-    embedding_batch_size: int = Field(default=16, ge=1, le=128)
+    embedding_batch_size: int = Field(default=10, ge=1, le=128)
     embedding_timeout_seconds: float = Field(default=30.0, gt=0)
 
     rerank_api_base_url: str = Field(

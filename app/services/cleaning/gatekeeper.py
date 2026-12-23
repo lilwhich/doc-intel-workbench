@@ -28,6 +28,9 @@ _PUNCT_AND_SPACE_RE = re.compile(
     r"[\s,，。．·、；;：:！!？?\"'‘’“”（）()【】\[\]{}<>《》¥￥$€\-—_|/\\]+"
 )
 _DIGIT_GROUP_RE = re.compile(r"\d+(?:[.,]\d+)*")
+_COMPOSITE_LABEL_FIELDS = frozenset({"entity_name", "metric_name"})
+_LABEL_SEGMENT_SPLIT_RE = re.compile(r"[-/（）()、\s]+")
+_CONTROLLED_LABEL_SUFFIXES: tuple[str, ...] = ("分部",)
 
 
 class ReviewCandidate(BaseModel):
@@ -97,22 +100,68 @@ def _compute_partial_fuzzy_score(quote: str, source_text: str) -> Decimal:
     return min(Decimal("1.000"), max(Decimal("0.000"), dec_score))
 
 
+def _is_composite_label_anchored(
+    raw_value: str,
+    source_text: str,
+    full_doc_text: str,
+) -> bool:
+    """
+    仅针对非数值标签字段（entity_name / metric_name）的组合词锚定校验：
+    按 - / （ ） 、 拆分核心词片段，要求全部核心词均真实出现在来源块或文档全文中；
+    允许剥离白名单受控后缀（如“分部”），但严禁放行纯白名单词或任何臆造词。
+    """
+    nfkc = unicodedata.normalize("NFKC", raw_value)
+    segments = [seg.strip() for seg in _LABEL_SEGMENT_SPLIT_RE.split(nfkc) if seg.strip()]
+    if not segments:
+        return False
+
+    compact_corpus = _compact_for_anchor(f"{source_text}\n{full_doc_text}")
+    if not compact_corpus:
+        return False
+
+    matched_core = 0
+    for seg in segments:
+        compact_seg = _compact_for_anchor(seg)
+        if not compact_seg:
+            continue
+        if compact_seg in compact_corpus:
+            matched_core += 1
+            continue
+
+        matched_via_suffix = False
+        for suffix in _CONTROLLED_LABEL_SUFFIXES:
+            if compact_seg.endswith(suffix):
+                stem = compact_seg[: -len(suffix)]
+                if len(stem) >= 2 and stem in compact_corpus:
+                    matched_via_suffix = True
+                    matched_core += 1
+                    break
+        if not matched_via_suffix:
+            return False
+
+    return matched_core >= 1
+
+
 def _is_raw_value_anchored(
     raw_value: str,
     evidence_quote: str,
     source_text: str,
+    *,
+    field_name: str = "",
+    full_doc_text: str = "",
 ) -> bool:
     """
     双重防造假校验：
     确认提取出的 raw_value（去空白/标点后）确实能在 evidence_quote 或来源块原文中锚定，
     且其中所有数字串必须逐字出现在原文中，防止模型引用真实句子却篡改关键数字。
+    对非数值标签字段 entity_name / metric_name 额外支持按分隔符拆分的组合核心词核验。
     """
     compact_raw = _compact_for_anchor(raw_value)
     if not compact_raw:
         return True
 
     combined_source = f"{evidence_quote}\n{source_text}"
-    # 1. 数字串精确逐字锚定（严禁靠编辑距离蒙混 1 位数字篡改）
+    # 1. 数字串精确逐字锚定（严禁靠编辑距离或组合拆分蒙混 1 位数字篡改）
     raw_nums = _extract_numeric_tokens(raw_value)
     if raw_nums:
         norm_combined = unicodedata.normalize("NFKC", combined_source)
@@ -130,7 +179,15 @@ def _is_raw_value_anchored(
     if compact_raw in compact_quote or compact_raw in compact_source:
         return True
 
-    # 3. 对于较长的非纯数字条款文本，允许极高相似度容忍轻微标点/OCR 单字差异
+    # 3. 仅针对非数值标签字段 entity_name / metric_name 的组合核心词校验
+    if (
+        not raw_nums
+        and field_name in _COMPOSITE_LABEL_FIELDS
+        and _is_composite_label_anchored(raw_value, combined_source, full_doc_text)
+    ):
+        return True
+
+    # 4. 对于较长的非纯数字条款文本，允许极高相似度容忍轻微标点/OCR 单字差异
     if not raw_nums and len(compact_raw) >= 12:
         score_q = fuzz.partial_ratio(compact_raw, compact_quote) if compact_quote else 0.0
         score_s = fuzz.partial_ratio(compact_raw, compact_source) if compact_source else 0.0
@@ -319,10 +376,13 @@ class ThreeTierGatekeeper:
                 )
 
             # 双重防造假：即使 evidence_quote 存在，raw_value 也必须在摘录或来源块原文中锚定
+            full_doc_text = "\n".join(c.content for c in all_chunks)
             if anchored.raw_value.strip() and not _is_raw_value_anchored(
                 anchored.raw_value,
                 anchored.evidence_quote,
                 source_text_for_anchor,
+                field_name=field_name,
+                full_doc_text=full_doc_text,
             ):
                 if "TIER2_GROUNDING" not in triggered_tiers:
                     triggered_tiers.append("TIER2_GROUNDING")

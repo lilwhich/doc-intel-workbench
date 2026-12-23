@@ -168,3 +168,72 @@ def test_uncited_non_refused_answer_sets_uncited_flag() -> None:
     assert summary.verified_count == 0
     assert summary.dropped_count == 0
     assert summary.uncited_answer is True
+
+
+def test_duplicate_cite_key_all_pass_deduplicates_and_keeps_min_fuzzy_score() -> None:
+    ev1 = _make_evidence(
+        "C1",
+        (
+            "| 项目 | 食品业 | 电商业 | 合计 |\n"
+            "| --- | --- | --- | --- |\n"
+            "| 营业收入 | 1,793,140,500.79 | 699,379,566.36 | 2,464,511,024.69 |"
+        ),
+        page_num=11,
+    )
+    verifier = CitationVerifier(min_fuzzy_score=0.55)
+    # 两个句子均引用 [C1]（含兼容反引号），其中一句词面略低但均达标
+    answer = (
+        "2024年食品业营业收入为 1,793,140,500.79 元 `[C1]`。\n"
+        "此外报告还披露电商业实现营业收入 699,379,566.36 元 [C1]。"
+    )
+    summary = verifier.verify(answer_text=answer, evidences=[ev1])
+    assert len(summary.citations) == 1
+    assert summary.verified_count == 1
+    assert summary.dropped_count == 0
+    assert summary.sentence_verified_count == 2
+    assert summary.sentence_dropped_count == 0
+    assert summary.citations[0].cite_key == "C1"
+    assert summary.citations[0].verified is True
+    assert summary.citations[0].drop_reason is None
+    assert summary.citations[0].fuzzy_score is not None
+    # 确认保留两句中的最低 fuzzy_score
+    s1 = verifier.verify(
+        answer_text="2024年食品业营业收入为 1,793,140,500.79 元 [C1]。",
+        evidences=[ev1],
+    ).citations[0].fuzzy_score
+    s2 = verifier.verify(
+        answer_text="此外报告还披露电商业实现营业收入 699,379,566.36 元 [C1]。",
+        evidences=[ev1],
+    ).citations[0].fuzzy_score
+    assert s1 is not None and s2 is not None
+    assert summary.citations[0].fuzzy_score == min(s1, s2)
+
+
+def test_duplicate_cite_key_one_pass_one_fail_merges_to_failed_with_reasons() -> None:
+    ev1 = _make_evidence(
+        "C1",
+        (
+            "| 项目 | 食品业 | 电商业 | 合计 |\n"
+            "| --- | --- | --- | --- |\n"
+            "| 营业收入 | 1,793,140,500.79 | 699,379,566.36 | 2,464,511,024.69 |"
+        ),
+        page_num=11,
+    )
+    verifier = CitationVerifier(min_fuzzy_score=0.55)
+    # 第 1 句真实无误，第 2 句篡改电商业数字（699,379,566.36 -> 799,379,566.36）
+    answer = (
+        "食品业营业收入为 1,793,140,500.79 元 [C1]。\n"
+        "电商业营业收入为 799,379,566.36 元 [C1]。"
+    )
+    summary = verifier.verify(answer_text=answer, evidences=[ev1])
+    assert len(summary.citations) == 1
+    assert summary.verified_count == 0
+    assert summary.dropped_count == 1
+    assert summary.sentence_verified_count == 1
+    assert summary.sentence_dropped_count == 1
+    assert summary.uncited_answer is True
+    merged = summary.citations[0]
+    assert merged.cite_key == "C1"
+    assert merged.verified is False
+    assert "NUMERIC_MISMATCH_IN_SOURCE" in (merged.drop_reason or "")
+    assert "799,379,566.36" in (merged.drop_reason or "")

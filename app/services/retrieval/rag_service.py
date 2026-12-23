@@ -48,6 +48,9 @@ def _build_citation_debug(summary: CitationsSummary) -> dict[str, Any]:
         "refusal_layer": summary.refusal_layer,
         "verified_count": summary.verified_count,
         "dropped_count": summary.dropped_count,
+        "sentence_verified_count": summary.sentence_verified_count,
+        "sentence_dropped_count": summary.sentence_dropped_count,
+        "sentence_total_count": summary.sentence_verified_count + summary.sentence_dropped_count,
         "uncited_answer": summary.uncited_answer,
         "citations": [c.model_dump(mode="json") for c in summary.citations],
     }

@@ -76,11 +76,31 @@ class ChatGenerationProvider(Protocol):
     ) -> AsyncIterator[ChatStreamEvent]: ...
 
 
+_RERANK_FULL_ENDPOINT_SUFFIXES: tuple[str, ...] = (
+    "/reranks",
+    "/rerank",
+    "/text-rerank",
+)
+
+
 def _resolve_endpoint(base_url: str, suffix: str) -> str:
     cleaned = base_url.strip().rstrip("/")
     if cleaned.lower().endswith(suffix.lower()):
         return cleaned
     return f"{cleaned}{suffix}"
+
+
+def _resolve_rerank_endpoint(base_url: str) -> str:
+    """
+    解析 Rerank 目标端点：
+    若 RERANK_BASE_URL 已以 /reranks、/rerank 或 /text-rerank 结尾（如百炼
+    /compatible-api/v1/reranks），直接作为完整端点发起 POST，避免重复拼接 /rerank。
+    """
+    cleaned = base_url.strip().rstrip("/")
+    lowered = cleaned.lower()
+    if any(lowered.endswith(sfx) for sfx in _RERANK_FULL_ENDPOINT_SUFFIXES):
+        return cleaned
+    return f"{cleaned}/rerank"
 
 
 class OpenAIEmbeddingClient:
@@ -262,7 +282,7 @@ class HTTPRerankClient:
         if not self._base_url.strip() or not self._api_key.strip():
             raise RetrievalError("未配置 Rerank API 地址或密钥（RERANK_BASE_URL / KEY）")
 
-        url = _resolve_endpoint(self._base_url, "/rerank")
+        url = _resolve_rerank_endpoint(self._base_url)
         payload = {
             "model": self._model,
             "query": query,

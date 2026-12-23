@@ -417,3 +417,100 @@ async def test_rerank_api_failure_raises_error_never_fakes_scores(
     )
     with pytest.raises(RetrievalError):
         await retriever.retrieve("出差住宿标准")
+
+
+def test_default_gemini_model_and_embedding_batch_size_override(monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("EMBEDDING_BATCH_SIZE", raising=False)
+    default_settings = Settings(_env_file=None)
+    assert default_settings.gemini_model == "gemini-3.5-flash-lite"
+    assert default_settings.embedding_batch_size == 10
+
+    monkeypatch.setenv("EMBEDDING_BATCH_SIZE", "8")
+    overridden = Settings(_env_file=None)
+    assert overridden.embedding_batch_size == 8
+
+
+@pytest.mark.asyncio
+async def test_rerank_client_does_not_double_append_dashscope_reranks_endpoint() -> None:
+    requested_urls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(req.url))
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"index": 1, "relevance_score": 0.94},
+                    {"index": 0, "relevance_score": 0.21},
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    cases = [
+        (
+            "https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
+            "https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
+        ),
+        (
+            "https://dashscope.aliyuncs.com/compatible-api/v1/reranks/",
+            "https://dashscope.aliyuncs.com/compatible-api/v1/reranks",
+        ),
+        (
+            "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+            "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+        ),
+        (
+            "https://api.siliconflow.cn/v1/rerank",
+            "https://api.siliconflow.cn/v1/rerank",
+        ),
+        (
+            "https://api.siliconflow.cn/v1",
+            "https://api.siliconflow.cn/v1/rerank",
+        ),
+    ]
+    for base_url, expected_url in cases:
+        requested_urls.clear()
+        client = HTTPRerankClient(
+            base_url=base_url,
+            api_key="sk-test",
+            model="qwen3-rerank",
+            retry_base_delay_seconds=0.0,
+            transport=transport,
+        )
+        res = await client.rerank(query="营业收入", documents=["doc0", "doc1"], top_n=2)
+        assert requested_urls == [expected_url]
+        assert [item.index for item in res.items] == [1, 0]
+        assert res.items[0].relevance_score == pytest.approx(0.94)
+
+
+@pytest.mark.asyncio
+async def test_index_manager_respects_embedding_batch_size_10_limit(
+    tmp_path: Path, pg_test_db_url: str, db_manager: DatabaseManager
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url=pg_test_db_url,
+        chroma_persist_dir=tmp_path / "chroma",
+        upload_dir=tmp_path / "uploads",
+    )
+    assert settings.embedding_batch_size == 10
+    emb = DeterministicEmbeddingStub()
+    idx_mgr = IndexManager(
+        session_factory=db_manager.session_factory,
+        settings=settings,
+        embedding_provider=emb,
+    )
+    chunks = [(f"章节{i}", f"第 {i} 段财务报表明细内容。", i + 1) for i in range(23)]
+    doc_id = await _seed_doc_with_chunks(
+        db_manager,
+        file_name="batch_23.pdf",
+        doc_category="policy",
+        status="EXTRACTED",
+        chunks=chunks,
+    )
+    res = await idx_mgr.index_document(doc_id)
+    assert res.indexed_chunks == 23
+    assert [len(batch) for batch in emb.calls] == [10, 10, 3]
+    assert all(len(batch) <= 10 for batch in emb.calls)

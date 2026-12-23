@@ -66,7 +66,14 @@ def _normalize_text(text: str) -> str:
 
 
 def _strip_citations(sentence: str) -> str:
-    return _MULTI_SPACE_RE.sub(" ", _CITE_GROUP_RE.sub("", sentence)).strip()
+    # 兼容清理偶发反引号包裹的 `[C1]`，避免残留孤立反引号干扰句级锚定
+    cleaned = re.sub(
+        r"`\s*(\[\s*C\d+(?:\s*[,，]\s*C\d+)*\s*\])\s*`",
+        "",
+        sentence,
+        flags=re.IGNORECASE,
+    )
+    return _MULTI_SPACE_RE.sub(" ", _CITE_GROUP_RE.sub("", cleaned)).strip()
 
 
 def _extract_cite_keys(text: str) -> list[str]:
@@ -281,13 +288,15 @@ class CitationVerifier:
                 verified_count=0,
                 dropped_count=0,
                 uncited_answer=False,
+                sentence_verified_count=0,
+                sentence_dropped_count=0,
             )
 
         evidence_map = {ev.cite_key.upper(): ev for ev in evidences}
         raw_sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(answer_text) if s.strip()]
 
-        # 按 (cite_key) 聚合核验结果：若同一角标被多次引用，任一处发生篡改或失败则标记拦截
-        items: list[CitationItem] = []
+        # 先执行句级逐条核验，再按 cite_key 聚合去重返回前端，并在 summary 中保留句级原始计数
+        raw_items: list[CitationItem] = []
         seen_entries: set[tuple[str, str]] = set()
 
         for sentence in raw_sentences:
@@ -310,7 +319,7 @@ class CitationVerifier:
 
                 ev = evidence_map.get(key)
                 if ev is None:
-                    items.append(
+                    raw_items.append(
                         CitationItem(
                             cite_key=key,
                             chunk_id=None,
@@ -350,7 +359,7 @@ class CitationVerifier:
                     )
 
                 bboxes = [BBox.model_validate(b) for b in (ev.bbox or [])]
-                items.append(
+                raw_items.append(
                     CitationItem(
                         cite_key=key,
                         chunk_id=ev.chunk_id,
@@ -366,15 +375,53 @@ class CitationVerifier:
                     )
                 )
 
-        verified_count = sum(1 for item in items if item.verified)
-        dropped_count = sum(1 for item in items if not item.verified)
+        sentence_verified_count = sum(1 for item in raw_items if item.verified)
+        sentence_dropped_count = sum(1 for item in raw_items if not item.verified)
+
+        # 按 cite_key 聚合去重：全通过保留最低 fuzzy_score；任一句失败则判未通过并汇总 drop_reason
+        grouped: dict[str, list[CitationItem]] = {}
+        for item in raw_items:
+            grouped.setdefault(item.cite_key, []).append(item)
+
+        merged_items: list[CitationItem] = []
+        for group in grouped.values():
+            first = group[0]
+            all_verified = all(item.verified for item in group)
+            scores = [item.fuzzy_score for item in group if item.fuzzy_score is not None]
+            min_score = min(scores) if scores else None
+            drop_reasons = list(
+                dict.fromkeys(item.drop_reason for item in group if item.drop_reason)
+            )
+            merged_drop_reason = (
+                "；".join(drop_reasons) if (not all_verified and drop_reasons) else None
+            )
+            merged_items.append(
+                CitationItem(
+                    cite_key=first.cite_key,
+                    chunk_id=first.chunk_id,
+                    doc_id=first.doc_id,
+                    file_name=first.file_name,
+                    page_num=first.page_num,
+                    section_title=first.section_title,
+                    bbox=first.bbox,
+                    quote=first.quote,
+                    verified=all_verified,
+                    fuzzy_score=min_score,
+                    drop_reason=merged_drop_reason,
+                )
+            )
+
+        verified_count = sum(1 for item in merged_items if item.verified)
+        dropped_count = sum(1 for item in merged_items if not item.verified)
         uncited_answer = (not is_refused) and (verified_count == 0)
 
         return CitationsSummary(
-            citations=items,
+            citations=merged_items,
             is_refused=False,
             refusal_layer=None,
             verified_count=verified_count,
             dropped_count=dropped_count,
             uncited_answer=uncited_answer,
+            sentence_verified_count=sentence_verified_count,
+            sentence_dropped_count=sentence_dropped_count,
         )

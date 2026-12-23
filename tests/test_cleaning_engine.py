@@ -95,6 +95,16 @@ def test_parse_percentage_positive(raw: str, expected: str) -> None:
         ("2026Q1", "2026-Q1"),
         ("2025年半年度", "2025-H1"),
         ("2026年3月", "2026-03"),
+        ("2024年12月31日", "2024-FY"),
+        ("2024-12-31", "2024-FY"),
+        ("2024/12/31", "2024-FY"),
+        ("2024.12.31", "2024-FY"),
+        ("2024年6月30日", "2024-H1"),
+        ("2024-06-30", "2024-H1"),
+        ("2024年3月31日", "2024-Q1"),
+        ("2024.03.31", "2024-Q1"),
+        ("2024年9月30日", "2024-Q3"),
+        ("2024/09/30", "2024-Q3"),
     ],
 )
 def test_normalize_fiscal_period_positive(raw: str, expected: str) -> None:
@@ -304,9 +314,25 @@ def test_report_batch_catches_component_sum_error_over_1_percent(
     assert not results[2].has_errors
 
 
-def test_report_engine_rejects_invalid_period_and_negative_tax_rate() -> None:
+@pytest.mark.parametrize(
+    "bad_period",
+    [
+        "去年冬天",
+        "2024年2月30日",
+        "2025-02-29",
+        "2024-13-31",
+        "2024年5月15日",
+        "2024-12-30",
+        "2024/06/29",
+        "2024.03.30",
+    ],
+)
+def test_report_engine_rejects_invalid_and_non_period_end_dates(bad_period: str) -> None:
     with pytest.raises(ValueError):
-        normalize_fiscal_period("去年冬天")
+        normalize_fiscal_period(bad_period)
+
+
+def test_report_engine_rejects_negative_and_oversized_tax_rate() -> None:
     with pytest.raises(ValueError):
         parse_percentage_to_decimal("-6%")
     with pytest.raises(ValueError):

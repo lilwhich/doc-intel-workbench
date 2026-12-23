@@ -30,6 +30,7 @@ async def api_client(
     upload_dir = tmp_path / "uploads"
     chroma_dir = tmp_path / "chroma"
     settings = Settings(
+        _env_file=None,
         database_url=pg_test_db_url,
         upload_dir=upload_dir,
         chroma_persist_dir=chroma_dir,

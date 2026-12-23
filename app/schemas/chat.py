@@ -50,6 +50,8 @@ class CitationsSummary(BaseModel):
     verified_count: int = 0
     dropped_count: int = 0
     uncited_answer: bool = False
+    sentence_verified_count: int = 0
+    sentence_dropped_count: int = 0
 
 
 class ChatResponse(BaseModel):

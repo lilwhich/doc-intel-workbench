@@ -23,9 +23,9 @@
 - **文档与文本处理**：`PyMuPDF (fitz)`、`pdfplumber`、`python-docx`、`openpyxl`、`rapidfuzz`、`cn2an`
 - **SQL 安全解析**：`sqlglot`
 - **模型调用（全走 API，严禁在本地 CPU 加载重型重排或大模型）**：
-  - 生成与多模态扫描件 OCR：Gemini API
-  - 中文 Embedding：`BAAI/bge-m3`（OpenAI 兼容 API）
-  - 重排模型：`BAAI/bge-reranker-v2-m3`（Rerank API）
+  - 生成与多模态扫描件 OCR：Gemini API（默认 `gemini-3.5-flash-lite`）
+  - 中文 Embedding：协议解耦的 OpenAI 兼容外部 API，支持 `text-embedding-v4`（阿里云百炼）/ `BAAI/bge-m3` 等配置切换
+  - 重排模型：协议解耦的外部 Rerank API，支持 `qwen3-rerank`（阿里云百炼 `/compatible-api/v1/reranks`）/ `BAAI/bge-reranker-v2-m3` 等配置切换
 - **前端**：纯原生 HTML / CSS / JavaScript + 本地托管的 PDF.js（零构建工具、零外部 CDN 链接）
 - **测试与质量**：`pytest`、`pytest-asyncio`、`httpx`、`ruff`
 

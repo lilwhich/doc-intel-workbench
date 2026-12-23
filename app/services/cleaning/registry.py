@@ -57,6 +57,18 @@ _DATE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(\d{4})(\d{2})(\d{2})$"),
 )
 
+_PERIOD_DATE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^(\d{4})年(\d{1,2})月(\d{1,2})[日号]?$"),
+    re.compile(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$"),
+)
+
+_PERIOD_END_DATE_MAP: dict[tuple[int, int], str] = {
+    (12, 31): "FY",
+    (6, 30): "H1",
+    (3, 31): "Q1",
+    (9, 30): "Q3",
+}
+
 _CN_PERCENT_RE = re.compile(
     r"^百分之([零〇一二三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟点\.0-9]+)$"
 )
@@ -342,11 +354,30 @@ def normalize_fiscal_period(value: str) -> str:
     - 2025年度 / 2025年报 / 2025年 / 2025-FY / FY2025 -> 2025-FY
     - 2026年第一季度 / 2026Q1 / 2026-Q1 -> 2026-Q1
     - 2025年半年度 / 2025年中报 / 2025H1 -> 2025-H1
+    - 资产负债表期末时点日期（仅允许标准季末/半年度末/年末合法日历日期）：
+      YYYY年12月31日 -> YYYY-FY, YYYY年6月30日 -> YYYY-H1,
+      YYYY年3月31日 -> YYYY-Q1, YYYY年9月30日 -> YYYY-Q3（兼容 - / .）
     - 2026年03月 / 2026-03 -> 2026-03
     """
     text = re.sub(r"\s+", "", value).upper()
     if not text:
         raise ValueError("会计期间为空")
+
+    # 资产负债表期末时点日期（先校验合法日历日期，且仅放行标准季末/半年度末/年末）
+    for period_date_pat in _PERIOD_DATE_PATTERNS:
+        dm = period_date_pat.fullmatch(text)
+        if dm:
+            year = int(dm.group(1))
+            month = int(dm.group(2))
+            day = int(dm.group(3))
+            try:
+                date(year, month, day)
+            except ValueError as exc:
+                raise ValueError(f"非法会计期间日期：{value}") from exc
+            period_suffix = _PERIOD_END_DATE_MAP.get((month, day))
+            if period_suffix is None:
+                raise ValueError(f"非季末/半年度末/年末普通日期不能作为会计期间：{value}")
+            return f"{year}-{period_suffix}"
 
     # 季度：2026年第一季度 / 2026年1季度 / 2026Q1 / 2026-Q1
     q_cn = re.fullmatch(r"(\d{4})年?第?([1-4一二三四壹贰叁肆])季度?", text)

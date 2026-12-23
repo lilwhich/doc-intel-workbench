@@ -134,6 +134,7 @@ def _clean_contract_llm_payload(chunk_index: int = 0) -> dict[str, Any]:
 
 def _make_settings(tmp_path: Path, pg_test_db_url: str) -> Settings:
     return Settings(
+        _env_file=None,
         database_url=pg_test_db_url,
         upload_dir=tmp_path / "uploads",
         chroma_persist_dir=tmp_path / "chroma",
@@ -327,6 +328,7 @@ async def test_scanned_contract_triggers_dual_sampling_and_passes_on_equivalent_
         db_manager=db_manager,
         ocr_provider=ocr,
         llm_client=llm_client,
+        enable_indexing=False,
     )
     mixed_pdf = build_mixed_scanned_pdf(tmp_path / "scanned_contract.pdf").read_bytes()
 
