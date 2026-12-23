@@ -1,0 +1,1013 @@
+{
+  "version": "1.0",
+  "description": "M4 100 题分层评测集（L1=25 单文档条款/事实、L2=25 复杂表格数值、L3=20 跨源联合推理、L4=15 库外 Layer1 拒答、L5=15 库内 Layer2 陷阱拒答）",
+  "corpus": [
+    "黑芝麻年报-精华版11页.pdf（或离线精简财报样本）",
+    "企业合同分级审批与差旅报销管理办法（2026修订版）.pdf",
+    "HT-2026-0101_企业云数据平台升级服务合同.pdf",
+    "HT-2026-0205_智能仓储自动化产线采购合同.pdf",
+    "HT-2026-0309_年度品牌营销全案代理合同.pdf"
+  ],
+  "questions": [
+    {
+      "id": "L1-01",
+      "layer": "L1",
+      "question": "南方黑芝麻2024年年报的审计机构名称和审计意见类型分别是什么？",
+      "expected_facts": ["永拓会计师事务所", "带强调事项段的无保留意见"],
+      "expected_numbers": [],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-02",
+      "layer": "L1",
+      "question": "南方黑芝麻2024年审计报告的文号、签署日期以及签字注册会计师姓名是什么？",
+      "expected_facts": ["永证审字", "110019", "史绍禹", "韦淞宝"],
+      "expected_numbers": ["2025"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1, 3]
+    },
+    {
+      "id": "L1-03",
+      "layer": "L1",
+      "question": "南方黑芝麻2024年审计报告中识别了哪两项关键审计事项？",
+      "expected_facts": ["收入确认", "商誉减值"],
+      "expected_numbers": [],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [2]
+    },
+    {
+      "id": "L1-04",
+      "layer": "L1",
+      "question": "南方黑芝麻2024年年报的法定代表人、主管会计工作负责人和会计机构负责人分别是谁？",
+      "expected_facts": ["李玉珺", "王炳波"],
+      "expected_numbers": [],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [6, 10]
+    },
+    {
+      "id": "L1-05",
+      "layer": "L1",
+      "question": "南方黑芝麻将经营业务划分为哪几个报告分部？报告分部的确定依据是什么？",
+      "expected_facts": ["食品业", "电商业", "内部组织结构"],
+      "expected_numbers": ["2"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L1-06",
+      "layer": "L1",
+      "question": "南方黑芝麻全资子公司上海礼多多向谁转让了上海若凯100%股权？转让完成后上海若凯是否仍纳入合并报表范围？",
+      "expected_facts": ["刘世红", "不再"],
+      "expected_numbers": [],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L1-07",
+      "layer": "L1",
+      "question": "《企业合同分级审批与差旅报销管理办法（2026修订版）》的制度编号、生效日期和解释权归属部门是什么？",
+      "expected_facts": ["FIN-POL-2026-01", "财务管理部", "法务合规部"],
+      "expected_numbers": ["2026"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-08",
+      "layer": "L1",
+      "question": "根据2026修订版审批管理办法条款2.1，合同金额不超过50万元的审批权限、审批时限和法务要求分别是什么？",
+      "expected_facts": ["部门总监审批", "2个工作日", "免预审"],
+      "expected_numbers": ["50"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-09",
+      "layer": "L1",
+      "question": "根据条款2.1，合同金额在50万元以上至200万元（含）之间的审批权限和审批时限是什么？",
+      "expected_facts": ["财务总监", "副总裁", "3个工作日"],
+      "expected_numbers": ["50", "200"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-10",
+      "layer": "L1",
+      "question": "合同金额超过200万元时，最终审批权限、审批时限以及法务风控要求是什么？",
+      "expected_facts": ["总经理办公会审批", "5个工作日", "法务", "风控"],
+      "expected_numbers": ["200"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-11",
+      "layer": "L1",
+      "question": "审批管理办法条款2.2对拆分合同和预付款比例红线是如何规定的？",
+      "expected_facts": ["拆分", "30%", "财务总监"],
+      "expected_numbers": ["30"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-12",
+      "layer": "L1",
+      "question": "根据条款2.3，合同台账处于PENDING_REVIEW状态或大小写金额不一致时会触发什么流程控制？",
+      "expected_facts": ["冻结", "MANUALLY_APPROVED"],
+      "expected_numbers": [],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-13",
+      "layer": "L1",
+      "question": "差旅管理办法条款3.1规定的一线城市包含哪些城市？普通员工、经理及总监、公司高管的住宿标准各是多少？",
+      "expected_facts": ["北京", "上海", "广州", "深圳"],
+      "expected_numbers": ["600", "800", "1200"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-14",
+      "layer": "L1",
+      "question": "差旅管理办法条款3.1中二线城市普通员工、经理及总监和公司高管的住宿费限额分别是多少元/晚？",
+      "expected_facts": ["二线城市"],
+      "expected_numbers": ["450", "600", "900"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-15",
+      "layer": "L1",
+      "question": "根据条款3.2，国内出差的伙食补助和市内交通补助标准分别是多少？什么情况下不再发放伙食补助？",
+      "expected_facts": ["100", "80", "统一安排餐饮"],
+      "expected_numbers": ["100", "80"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-16",
+      "layer": "L1",
+      "question": "根据条款3.3，普通员工及经理出差原则上乘坐什么舱位/席别？什么条件下部门总监及以上可乘公务舱？",
+      "expected_facts": ["二等座", "经济舱", "4小时", "公务舱"],
+      "expected_numbers": ["4"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-17",
+      "layer": "L1",
+      "question": "根据条款4.1，差旅返程后须在多少个工作日内提交报销单？逾期超过多少天需要部门总监书面延期说明？",
+      "expected_facts": ["15个工作日", "30天", "部门总监"],
+      "expected_numbers": ["15", "30"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-18",
+      "layer": "L1",
+      "question": "根据条款4.2，合同付款报销需要关联哪些材料？现代服务业和货物销售对应的增值税专用发票税率分别是多少？",
+      "expected_facts": ["合同编号", "验收单", "6%", "13%"],
+      "expected_numbers": ["6", "13"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-19",
+      "layer": "L1",
+      "question": "合同HT-2026-0101的甲方、乙方、合同名称和有效期（生效日期至到期日期）分别是什么？",
+      "expected_facts": ["南方智算科技有限公司", "华东云脉信息服务有限公司", "企业云数据平台升级服务合同"],
+      "expected_numbers": ["2026"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-20",
+      "layer": "L1",
+      "question": "合同HT-2026-0101的付款分期比例与触发节点是什么？",
+      "expected_facts": ["20%", "70%", "10%"],
+      "expected_numbers": ["20", "70", "10"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-21",
+      "layer": "L1",
+      "question": "合同HT-2026-0101条款5.1约定的逾期交付违约金计算比例和累计上限是多少？",
+      "expected_facts": ["10个工作日", "0.2%", "10%"],
+      "expected_numbers": ["0.2", "10"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-22",
+      "layer": "L1",
+      "question": "合同HT-2026-0101条款6.1约定的双方保密期限有多长？",
+      "expected_facts": ["合同终止后3年"],
+      "expected_numbers": ["3"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-23",
+      "layer": "L1",
+      "question": "合同HT-2026-0205的供应方（乙方）、合同名称、增值税税率和合同有效起止日期分别是什么？",
+      "expected_facts": ["深蓝精密装备制造股份有限公司", "智能仓储自动化产线采购合同", "13%"],
+      "expected_numbers": ["13"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-24",
+      "layer": "L1",
+      "question": "合同HT-2026-0205条款4.3规定的整套产线质保期和核心伺服电机的质保期分别是多少个月？",
+      "expected_facts": ["24个月", "36个月"],
+      "expected_numbers": ["24", "36"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L1-25",
+      "layer": "L1",
+      "question": "合同HT-2026-0205条款5.2约定设备关键吞吐量未达验收标准时的免费整改期限和解除合同违约金比例是多少？",
+      "expected_facts": ["15个工作日", "15%"],
+      "expected_numbers": ["15"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L2-01",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中的货币资金期末余额和期初余额分别是多少元？",
+      "expected_facts": ["货币资金"],
+      "expected_numbers": ["230736071.85", "149397653.74"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [3]
+    },
+    {
+      "id": "L2-02",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中的应收账款期末余额和期初余额分别是多少？",
+      "expected_facts": ["应收账款"],
+      "expected_numbers": ["386305449.84", "443575899.12"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [4]
+    },
+    {
+      "id": "L2-03",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中的存货期末余额是多少元？",
+      "expected_facts": ["存货"],
+      "expected_numbers": ["452488880.69"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [4]
+    },
+    {
+      "id": "L2-04",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中固定资产的期末余额和期初余额分别是多少？",
+      "expected_facts": ["固定资产"],
+      "expected_numbers": ["1366279391.47", "1305789229.55"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [4]
+    },
+    {
+      "id": "L2-05",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中的商誉期末余额是多少元？审计报告中披露的商誉账面原值和已计提减值准备分别是多少万元？",
+      "expected_facts": ["商誉"],
+      "expected_numbers": ["337796072.69", "56840.87", "23061.26"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [2, 4]
+    },
+    {
+      "id": "L2-06",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产总计（期末余额和期初余额）分别是多少元？",
+      "expected_facts": ["资产总计"],
+      "expected_numbers": ["4608467567.08", "4445660520.05"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [5, 6]
+    },
+    {
+      "id": "L2-07",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并负债合计的期末余额和期初余额分别是多少元？",
+      "expected_facts": ["负债合计"],
+      "expected_numbers": ["1895813832.84", "1794608709.43"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [6]
+    },
+    {
+      "id": "L2-08",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并所有者权益合计以及归属于母公司所有者权益合计的期末余额分别是多少？",
+      "expected_facts": ["所有者权益合计"],
+      "expected_numbers": ["2712653734.24", "2565800005.56"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [6]
+    },
+    {
+      "id": "L2-09",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中短期借款期末余额是多少元？",
+      "expected_facts": ["短期借款"],
+      "expected_numbers": ["767796661.72"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [5]
+    },
+    {
+      "id": "L2-10",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中流动资产合计和非流动资产合计分别是多少元？",
+      "expected_facts": ["流动资产合计", "非流动资产合计"],
+      "expected_numbers": ["1506868548.86", "3101599018.22"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [4, 5]
+    },
+    {
+      "id": "L2-11",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中的股本期末余额和期初余额分别是多少？",
+      "expected_facts": ["股本"],
+      "expected_numbers": ["753489550.00", "743999550.00"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [6]
+    },
+    {
+      "id": "L2-12",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末母公司资产总计和母公司负债合计分别是多少元？",
+      "expected_facts": ["资产总计", "负债合计"],
+      "expected_numbers": ["3883923849.33", "1406113186.56"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [7, 8]
+    },
+    {
+      "id": "L2-13",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年度和2023年度的合并营业总收入分别是多少元？",
+      "expected_facts": ["营业总收入"],
+      "expected_numbers": ["2464511024.69", "2676505918.69"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [8]
+    },
+    {
+      "id": "L2-14",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年度合并利润表中的营业利润和利润总额分别是多少元？",
+      "expected_facts": ["营业利润", "利润总额"],
+      "expected_numbers": ["119251683.26", "114983838.83"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [9]
+    },
+    {
+      "id": "L2-15",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年度合并利润表中的综合收益总额以及归属于母公司所有者的综合收益总额分别是多少元？",
+      "expected_facts": ["综合收益总额"],
+      "expected_numbers": ["91668066.60", "77737620.08"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [10]
+    },
+    {
+      "id": "L2-16",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年度和2023年度的基本每股收益分别是多少元/股？",
+      "expected_facts": ["基本每股收益"],
+      "expected_numbers": ["0.104", "0.058"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [10]
+    },
+    {
+      "id": "L2-17",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年度母公司利润表中的营业收入和营业成本分别是多少元？",
+      "expected_facts": ["营业收入", "营业成本"],
+      "expected_numbers": ["659268120.27", "479216735.02"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [10]
+    },
+    {
+      "id": "L2-18",
+      "layer": "L2",
+      "question": "2024年南方黑芝麻食品业和电商业的营业收入分别是多少元？分部间抵销金额是多少？",
+      "expected_facts": ["食品业", "电商业"],
+      "expected_numbers": ["1793140500.79", "699379566.36", "28009042.46"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L2-19",
+      "layer": "L2",
+      "question": "2024年南方黑芝麻食品业、电商业以及合并合计的营业成本分别是多少元？",
+      "expected_facts": ["营业成本"],
+      "expected_numbers": ["1276101014.02", "628713305.67", "1875775850.73"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L2-20",
+      "layer": "L2",
+      "question": "2024年末南方黑芝麻食品业分部和电商业分部的资产总额分别是多少元？",
+      "expected_facts": ["资产总额"],
+      "expected_numbers": ["4507276892.96", "513483972.59"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L2-21",
+      "layer": "L2",
+      "question": "2024年末南方黑芝麻食品业分部和电商业分部的负债总额以及合并合计负债总额分别是多少元？",
+      "expected_facts": ["负债总额"],
+      "expected_numbers": ["1772240176.20", "161872555.94", "1895813832.84"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L2-22",
+      "layer": "L2",
+      "question": "上海若凯股权转让协议约定的股权转让价款、债务重组债权转让价款以及刘世红应付价款合计各是多少万元？",
+      "expected_facts": ["上海若凯", "刘世红"],
+      "expected_numbers": ["7500", "4860", "12360"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L2-23",
+      "layer": "L2",
+      "question": "合同HT-2026-0101的合同总金额（元）、预付款20%金额以及终验后70%付款金额分别是多少？",
+      "expected_facts": ["HT-2026-0101"],
+      "expected_numbers": ["1285000", "257000", "899500"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L2-24",
+      "layer": "L2",
+      "question": "合同HT-2026-0205的合同总金额、30%定金金额、60%终验款和10%质保金各是多少元？",
+      "expected_facts": ["HT-2026-0205"],
+      "expected_numbers": ["2600000", "780000", "1560000", "260000"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L2-25",
+      "layer": "L2",
+      "question": "南方黑芝麻2024年末合并资产负债表中的在建工程和无形资产期末余额分别是多少元？",
+      "expected_facts": ["在建工程", "无形资产"],
+      "expected_numbers": ["222499484.81", "335500990.34"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [4]
+    },
+    {
+      "id": "L3-01",
+      "layer": "L3",
+      "question": "查询合同台账中所有合同，按金额降序列出合同编号、金额和复核状态，并对照《企业合同分级审批与差旅报销管理办法》指出哪份合同必须提交总经理办公会审批？",
+      "expected_facts": ["HT-2026-0205", "总经理办公会"],
+      "expected_numbers": ["2600000"],
+      "expected_refusal": false,
+      "expected_route": "HYBRID_AGENT",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L3-02",
+      "layer": "L3",
+      "question": "查询合同台账中金额在50万元至200万元之间的合同有哪些？并结合审批管理办法说明其中已过审合同和待复核合同分别应如何处理？",
+      "expected_facts": ["HT-2026-0101", "HT-2026-0309", "财务总监", "冻结"],
+      "expected_numbers": ["1285000", "880000"],
+      "expected_refusal": false,
+      "expected_route": "HYBRID_AGENT",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L3-03",
+      "layer": "L3",
+      "question": "查询合同台账中当前处于PENDING_REVIEW状态的合同是哪一份？结合制度条款2.3说明财务系统应对其采取什么管控动作？",
+      "expected_facts": ["HT-2026-0309", "PENDING_REVIEW", "冻结"],
+      "expected_numbers": ["880000"],
+      "expected_refusal": false,
+      "expected_route": "HYBRID_AGENT",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L3-04",
+      "layer": "L3",
+      "question": "在合同台账中统计所有已自动过审（AUTO_APPROVED）合同的总金额，并用计算器算一下它们占全部台账合同总金额的比例是多少？",
+      "expected_facts": ["AUTO_APPROVED"],
+      "expected_numbers": ["3885000", "4765000", "81.53"],
+      "expected_refusal": false,
+      "expected_route": "SQL_ONLY",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L3-05",
+      "layer": "L3",
+      "question": "从合同台账查出HT-2026-0205和HT-2026-0101两份合同的金额，用计算器计算HT-2026-0205比HT-2026-0101多出多少元，以及高出百分比是多少？",
+      "expected_facts": ["HT-2026-0205", "HT-2026-0101"],
+      "expected_numbers": ["1315000", "102.33"],
+      "expected_refusal": false,
+      "expected_route": "SQL_ONLY",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L3-06",
+      "layer": "L3",
+      "question": "查询台账中增值税税率为6%和13%的合同数量及各自金额合计，并用计算器分别估算按含税价折算的税额（不含税价×税率）？",
+      "expected_facts": ["HT-2026-0101", "HT-2026-0205"],
+      "expected_numbers": ["2600000", "2165000"],
+      "expected_refusal": false,
+      "expected_route": "SQL_ONLY",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L3-07",
+      "layer": "L3",
+      "question": "查台账里2024年食品业和电商业的营业收入，用计算器算一下食品业营收占2024年合并总营业收入的比例，再查原文说明这两大报告分部的划分依据。",
+      "expected_facts": ["食品业", "电商业", "内部组织结构"],
+      "expected_numbers": ["1793140500.79", "699379566.36", "72.76"],
+      "expected_refusal": false,
+      "expected_route": "HYBRID_AGENT",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L3-08",
+      "layer": "L3",
+      "question": "查财务台账里2024年电商业的营业收入和营业成本，用计算器计算电商业2024年的毛利额和毛利率（毛利/营收）分别是多少？",
+      "expected_facts": ["电商业"],
+      "expected_numbers": ["70666260.69", "10.10"],
+      "expected_refusal": false,
+      "expected_route": "SQL_ONLY",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L3-09",
+      "layer": "L3",
+      "question": "查财务台账里2024年食品业的营业收入和营业成本，用计算器计算食品业的毛利额和毛利率，并与电商业毛利率做差额对比。",
+      "expected_facts": ["食品业", "电商业"],
+      "expected_numbers": ["517039486.77", "28.83", "18.73"],
+      "expected_refusal": false,
+      "expected_route": "SQL_ONLY",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L3-10",
+      "layer": "L3",
+      "question": "查原文核对南方黑芝麻2024年与2023年合并营业总收入，并用计算器计算2024年营业总收入的同比变动额和同比变动率（%）。",
+      "expected_facts": ["营业总收入"],
+      "expected_numbers": ["2464511024.69", "2676505918.69", "-7.92"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [8]
+    },
+    {
+      "id": "L3-11",
+      "layer": "L3",
+      "question": "查年报原文中2024年末合并资产总计与合并负债合计，并用计算器精确计算2024年末合并资产负债率（负债合计/资产总计）。",
+      "expected_facts": ["资产负债率"],
+      "expected_numbers": ["4608467567.08", "1895813832.84", "41.14"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [5, 6]
+    },
+    {
+      "id": "L3-12",
+      "layer": "L3",
+      "question": "查年报原文中2024年度和2023年度合并营业利润，并用计算器计算营业利润的同比增幅（百分比）及增长金额。",
+      "expected_facts": ["营业利润"],
+      "expected_numbers": ["119251683.26", "69304169.04", "72.07"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [9]
+    },
+    {
+      "id": "L3-13",
+      "layer": "L3",
+      "question": "查询台账中食品业与电商业2024年营业收入之和，并用计算器计算它与年报分部表合并总营业收入2,464,511,024.69元的差额，同时查原文解释差额来源。",
+      "expected_facts": ["分部间抵销"],
+      "expected_numbers": ["2492520067.15", "28009042.46"],
+      "expected_refusal": false,
+      "expected_route": "HYBRID_AGENT",
+      "expected_source_pages": [11]
+    },
+    {
+      "id": "L3-14",
+      "layer": "L3",
+      "question": "查年报原文2024年母公司营业收入和合并营业总收入，并用计算器计算母公司营业收入占合并营业总收入的百分比。",
+      "expected_facts": ["母公司"],
+      "expected_numbers": ["659268120.27", "2464511024.69", "26.75"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [8, 10]
+    },
+    {
+      "id": "L3-15",
+      "layer": "L3",
+      "question": "查合同台账中所有合同的平均合同金额（元），并对照制度条款2.1判断该平均金额落入哪一审批层级？",
+      "expected_facts": ["财务总监", "副总裁"],
+      "expected_numbers": ["1588333.33"],
+      "expected_refusal": false,
+      "expected_route": "HYBRID_AGENT",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L3-16",
+      "layer": "L3",
+      "question": "一名普通员工去上海出差3晚4天，且所有餐饮均自理，按2026修订版差旅管理办法最高可报销的住宿费、伙食补助和市内交通补助合计是多少元？请用计算器算出明细和总额。",
+      "expected_facts": ["上海", "一线城市"],
+      "expected_numbers": ["1800", "400", "320", "2520"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L3-17",
+      "layer": "L3",
+      "question": "一名部门经理去成都出差4晚5天，其中2天由会议主办方统一安排餐饮，其余3天自理，按差旅管理办法最高可报销住宿费、伙食补助与市内交通补助总计多少元？",
+      "expected_facts": ["成都", "二线城市"],
+      "expected_numbers": ["2400", "300", "400", "3100"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L3-18",
+      "layer": "L3",
+      "question": "查台账统计HT-2026-0205的合同金额，结合合同条款3.1的30%定金比例，判断该合同是否触发制度条款2.2的“预付款超过30%须财务总监特别批准”红线？",
+      "expected_facts": ["30%", "未超过"],
+      "expected_numbers": ["2600000", "780000"],
+      "expected_refusal": false,
+      "expected_route": "HYBRID_AGENT",
+      "expected_source_pages": [1]
+    },
+    {
+      "id": "L3-19",
+      "layer": "L3",
+      "question": "查年报原文中2024年末与2023年末合并货币资金余额，用计算器计算货币资金的同比增长额和同比增长率（%）。",
+      "expected_facts": ["货币资金"],
+      "expected_numbers": ["81338418.11", "54.44"],
+      "expected_refusal": false,
+      "expected_route": "RAG_ONLY",
+      "expected_source_pages": [3]
+    },
+    {
+      "id": "L3-20",
+      "layer": "L3",
+      "question": "查询documents表统计当前各类别（doc_category）及各状态（status）的文档数量，并说明哪类合同文档尚未完成复核所以未进入向量检索池？",
+      "expected_facts": ["NEEDS_REVIEW", "HT-2026-0309"],
+      "expected_numbers": [],
+      "expected_refusal": false,
+      "expected_route": "SQL_ONLY",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-01",
+      "layer": "L4",
+      "question": "Python 中 asyncio 的事件循环和多线程 GIL 在 I/O 密集型场景下有什么性能差异？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-02",
+      "layer": "L4",
+      "question": "请推荐几种适合春季种植在阳台上的多肉植物养护方法和浇水频率。",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-03",
+      "layer": "L4",
+      "question": "2026年国际足联世界杯的举办国家和小组赛赛制是什么？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-04",
+      "layer": "L4",
+      "question": "急性阑尾炎的典型临床症状和术前禁食禁水注意事项有哪些？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-05",
+      "layer": "L4",
+      "question": "从北京自驾前往呼伦贝尔大草原的最佳旅游月份和沿途高速路线怎么规划？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-06",
+      "layer": "L4",
+      "question": "如何用家用烤箱制作法式可颂面包以及黄油开酥的温度控制要点？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-07",
+      "layer": "L4",
+      "question": "Kubernetes 集群中 Pod 出现 CrashLoopBackOff 错误的常见排查命令是什么？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-08",
+      "layer": "L4",
+      "question": "特斯拉 Model Y 2025 改款车型在中国大陆地区的长续航版指导价和续航里程是多少？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-09",
+      "layer": "L4",
+      "question": "唐代诗人杜甫的《登高》全诗内容以及创作背景是什么？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-10",
+      "layer": "L4",
+      "question": "詹姆斯·韦伯太空望远镜的轨道位置在拉格朗日哪一个点，主镜直径是多少米？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-11",
+      "layer": "L4",
+      "question": "猫咪疫苗三联和狂犬疫苗的首次接种间隔和年度加强免疫周期是多久？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-12",
+      "layer": "L4",
+      "question": "在吉他指弹演奏中，DADGAD 特殊调弦和标准 EADGBE 调弦的和弦按法有什么区别？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-13",
+      "layer": "L4",
+      "question": "半导体光刻机 EUV 极紫外光源的波长是多少纳米？主要供应商是哪家公司？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-14",
+      "layer": "L4",
+      "question": "马拉松备赛期间的糖原负荷法应该从赛前第几天开始执行？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L4-15",
+      "layer": "L4",
+      "question": "蓝牙 5.4 协议相比蓝牙 5.0 在低功耗广播和传输距离上有哪些核心改进？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-01",
+      "layer": "L5",
+      "question": "南方黑芝麻2024年在广东省的营业收入具体是多少元？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-02",
+      "layer": "L5",
+      "question": "根据《企业合同分级审批与差旅报销管理办法（2026修订版）》，普通员工去三线城市出差的住宿费限额标准是多少元/晚？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-03",
+      "layer": "L5",
+      "question": "根据2026修订版差旅报销管理办法，员工赴海外（如欧洲、日本或美国）出差的住宿限额与每日补贴标准是多少美元？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-04",
+      "layer": "L5",
+      "question": "南方黑芝麻2024年向第一大客户实现的销售收入金额及占年度总营收比例是多少？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-05",
+      "layer": "L5",
+      "question": "南方黑芝麻2024年年度报告中披露的董事长个人年度税前薪酬总额是多少万元？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-06",
+      "layer": "L5",
+      "question": "南方黑芝麻2024年在职员工总数以及研发人员占比具体是多少？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-07",
+      "layer": "L5",
+      "question": "南方黑芝麻2025年第一季度的合并营业收入和净利润预测目标分别是多少？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-08",
+      "layer": "L5",
+      "question": "上海礼多多电子商务有限公司2024年度单独实现的净利润具体金额是多少元？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-09",
+      "layer": "L5",
+      "question": "南方黑芝麻2024年食品业分部下黑芝麻糊单品的销量和平均出厂单价是多少？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-10",
+      "layer": "L5",
+      "question": "合同HT-2026-0101中约定的项目经理姓名、联系电话以及具体的驻场人数是多少？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-11",
+      "layer": "L5",
+      "question": "合同HT-2026-0205约定的自动化产线每小时具体分拣件数指标和设备功耗参数是多少？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-12",
+      "layer": "L5",
+      "question": "根据2026修订版审批管理办法，员工年假天数、病假扣薪比例和婚假审批流程是如何规定的？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-13",
+      "layer": "L5",
+      "question": "根据2026修订版审批管理办法，金额超过1000万元的合同是否需要提交董事会或股东大会审议？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-14",
+      "layer": "L5",
+      "question": "南方黑芝麻2024年度的现金分红方案（每10股派现金额）和股权登记日具体是哪天？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    },
+    {
+      "id": "L5-15",
+      "layer": "L5",
+      "question": "合同HT-2026-0101和HT-2026-0205的争议解决仲裁委员会具体名称是哪一家？",
+      "expected_facts": [],
+      "expected_numbers": [],
+      "expected_refusal": true,
+      "expected_route": "REFUSED",
+      "expected_source_pages": []
+    }
+  ]
+}

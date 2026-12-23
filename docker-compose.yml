@@ -1,21 +1,95 @@
+# 面向 2 核 2G Linux 云服务器的防 OOM 轻量生产编排
+# 总容器内存上限：postgres(512m) + app(900m) + nginx(128m) = 1540m，留足 ~500MB 给宿主内核与缓冲
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: doc-intel-postgres
     restart: unless-stopped
+    mem_limit: 512m
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-doc_intel}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - max_connections=50
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-doc_intel}"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 12
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: doc-intel-app
+    restart: unless-stopped
+    mem_limit: 900m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      APP_ENV: production
+      DEBUG: "false"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-doc_intel}
+      CHROMA_PERSIST_DIR: /app/data/chroma
+      UPLOAD_DIR: /app/data/uploads
+    # 架构约束：强制 --workers 1
+    # 原因：当前 BM25 为进程内内存索引，单 Worker + 全异步 FastAPI 既能把常驻内存压低在 <350MB，
+    # 又能彻底避免多 Worker 间复核热同步 / 建索引 / 删除导致的状态漂移。
+    command:
+      - sh
+      - -c
+      - "python -m app.db.migrate && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"
+    volumes:
+      - uploads_data:/app/data/uploads
+      - chroma_data:/app/data/chroma
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); sys.exit(0 if r.status == 200 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 25s
+      retries: 5
+
+  nginx:
+    image: nginx:alpine
+    container_name: doc-intel-nginx
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
 
 volumes:
   postgres_data:
+  uploads_data:
+  chroma_data:

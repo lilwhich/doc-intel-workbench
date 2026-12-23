@@ -1,0 +1,192 @@
+# DocIntel Workbench — 企业文档解析、清洗复核与跨源智能问答工作台
+
+面向企业**合同、制度与财务报表**的端到端智能文档处理与问答工程工作台。系统围绕**双轨入库（非结构化检索 + 结构化台账）→ 三层确定性人工复核闭环（HITL）→ 受控跨源 Agent（只读 Text-to-SQL + 安全计算器 + 混合检索）**构建，全栈零黑盒编排框架（零 LangChain / LlamaIndex / LangGraph）、零本地重型模型加载、零前端构建脚手架，专为 **2 核 2G 云服务器**稳定部署优化。
+
+---
+
+## 1. 系统端到端架构
+
+```mermaid
+flowchart LR
+    U["零构建原生前端工作台<br/>HTML / CSS / ES Module JS<br/>PDF 原页 BBox 高亮 · SSE · 复核台"] -->|HTTP / POST SSE| NG["Nginx 反向代理<br/>SSE proxy_buffering off"]
+    NG --> API["FastAPI 异步服务 (--workers 1)"]
+
+    subgraph INGEST["M1 多格式解析与双轨入库"]
+        P["PDF / DOCX / XLSX 分级解析<br/>底纹过滤 · 跨页续表 · 归一化 BBox"] --> C["结构感知切分<br/>标题继承 · 拆表留头 · 前缀分离"]
+        C --> PG1[("PostgreSQL 16<br/>documents / document_chunks")]
+    end
+
+    subgraph CLEAN["M1.5 / 02 结构化抽取、清洗与复核闭环"]
+        C --> EXT["Gemini 结构化抽取<br/>外置 Prompt · 零自报置信度"]
+        EXT --> ENG["YAML 声明式清洗引擎<br/>纯函数 Decimal · 血缘记录"]
+        ENG --> GATE["三层确定性置信度门控<br/>Tier1 规则 / Tier2 原文锚定 / Tier3 双采样"]
+        GATE -->|高置信度 AUTO_APPROVED| LED[("PostgreSQL 业务台账<br/>contract_ledger / financial_metrics_ledger")]
+        GATE -->|低置信度 PENDING_REVIEW| RQ["人工复核队列 review_queue<br/>左右对照 BBox -> Resolve -> 审计日志"]
+        RQ -->|热同步 Hook| SYNC["重建 structured_summary<br/>回写 audit_logs.vector_synced=TRUE"]
+    end
+
+    subgraph RAG_AGENT["M2 混合检索 + M3 受控跨源 Agent"]
+        PG1 --> IDX["三方一致索引管理器<br/>ChromaDB + 内存 BM25(jieba)"]
+        SYNC --> IDX
+        API -->|mode=rag| RET["HybridRetriever<br/>Dense + BM25 -> RRF -> qwen3-rerank<br/>Layer 1 阈值短路 (0.55)"]
+        RET --> VER["流尾确定性引用核验<br/>[C#] 防越界 + rapidfuzz + 数值防篡改"]
+        API -->|mode=agent| AG["手写受控单 Agent 循环<br/>步数/Token/耗时三熔断器"]
+        AG --> SQL["sql_query 只读工具<br/>sqlglot AST 护栏 + PG READ ONLY"]
+        AG --> CALC["safe_calc 安全计算器<br/>Python AST + Decimal (零 eval)"]
+        AG --> DOCS["doc_search 检索工具<br/>共享证据池 [C1..CK]"]
+        SQL --> LED
+        DOCS --> RET
+        AG --> VER
+        VER --> TR[("query_traces 全链路落盘")]
+    end
+
+    API --> INGEST
+```
+
+---
+
+## 2. 核心工程特性与红线设计
+
+- **透明可控，零黑盒编排**：检索融合（RRF）、外部 Rerank、双层拒答、流尾确定性引用核验与原生 Gemini Function Calling 工具循环全部手写，全链路可追踪至 `query_traces`（`retrieval_debug` / `sql_debug` / `citation_debug`）。
+- **双轨入库与三层确定性门控（零信任 LLM 自报置信度）**：
+  - LLM 抽取契约启用 `extra="forbid"`，禁止输出 `confidence` 或猜测 `bbox`，页码与归一化坐标确定性反查自 `document_chunks`；
+  - 声明式 YAML 清洗规则全程采用 `Decimal`（零浮点误差），全量落盘 `cleaning_lineage_logs`；
+  - 独立评估 `TIER1_RULE`（必填/清洗/跨字段勾稽如大小写金额与分部合计数）、`TIER2_GROUNDING`（仅查原始 `content` 的 `rapidfuzz` 与数字防篡改锚定）、`TIER3_OCR_OR_CONSISTENCY`（OCR 置信度与换词双采样一致性）；
+  - 人工在复核工作台修正后单事务更新台账、追加只增 `audit_logs` 并热同步 `structured_summary` 回 ChromaDB 与内存 BM25。
+- **受控跨源 Agent 纵深安全防御**：
+  - **Text-to-SQL 第一道防线**：`sqlglot (dialect="postgres")` 静态 AST 解析——强制单语句、仅放行只读 `SELECT`（封死数据修改 CTE 与嵌套写操作）、严格 3 表白名单（`contract_ledger` / `financial_metrics_ledger` / `documents`）、禁 `SELECT INTO` / `FOR UPDATE` / `pg_sleep` / `pg_read_file` 等危险函数、自动改写钳位 `LIMIT 50`；
+  - **Text-to-SQL 第二道防线**：PostgreSQL 内核级 `SET LOCAL TRANSACTION READ ONLY` + `SET LOCAL statement_timeout = '3000ms'`；
+  - **AST 安全计算器**：基于 `ast.parse(..., mode="eval")` + `Decimal` 精确运算，零 `eval()` / `exec()`，内置表达式长度、AST 深度与幂指数防 DoS 护栏。
+- **零构建原生精密前端工作台**：纯原生 HTML / CSS / ES Module JS（零外部 CDN、零未转义 `innerHTML`），支持 `RAG | Agent` 模式切换、POST SSE 阶段进度与工具调用卡片、点击已核验 `[C#]` 在 PDF 原页图片上基于 `ResizeObserver` 像素级高亮 `bbox`、全链路 `trace_id` 调试器及左右对照人工复核台。
+
+---
+
+## 3. 真实量化指标汇总（全部源自仓库实测报告）
+
+### 3.1 M1.5 解析与切分优化（真实 141 页上市公司年报《南方黑芝麻2024年年度报告全文.pdf》）
+
+详见 [m1-annual-report-diagnostic-after.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m1-annual-report-diagnostic-after.md)：
+
+| 核心指标 | 修复前（M1 基线） | 修复后（M1.5） | 改善幅度 |
+| :--- | :---: | :---: | :---: |
+| **141 页解析 RSS 内存净增长** | `+683.9 MB`（峰值 `825.8 MB`） | **`+26.2 MB`**（峰值 `181.0 MB`） | **下降 `96.2%`** |
+| **单行金额 ≥ 3 次虚假幻影重复表块率** | `23.3%` (`184 / 791`) | **`0.0%`** (`0 / 398`) | **彻底清零** |
+| **P3 合并资产负债表 / P127 分部表列数** | `7` 列 / `11` 列（含串行污染） | **`3` 列 / `5` 列**（空单元格严格 `""`） | **精确还原** |
+| **纯“页码 + 页眉”垃圾切片数** | `56` 块 | **`0` 块** | **100% 清除** |
+| **细粒度章节标题覆盖（`distinct section_title`）** | `31` 个 | **`205` 个** | **+561%** |
+| **完整解析 + PG16 落库耗时** | `17.26 s` | **`15.51 s`** | 提速 `10.1%` |
+
+### 3.2 结构化清洗与三层门控阈值标定（`python -m eval.eval_extraction`）
+
+基于 22 份合同/报表样本（182 个字段，32 个真实脏错误），详见 [m1-part2-extraction-cleaning-review-receipt.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m1-part2-extraction-cleaning-review-receipt.md)：
+
+| `min_fuzzy_score` | 拦截错误 (TP) | 误报 (FP) | 漏拦 (FN) | 错误拦截召回率 | 人工复核率 | 精确率 | 结论 |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `0.75` / `0.80` | 29 | 0 | 3 | `90.63%` | `15.93%` | `100.00%` | 存在漏拦 |
+| **`0.85`** | **32** | **0** | **0** | **`100.00%`** | **`17.58%`** | **`100.00%`** | **推荐拐点** |
+| `0.90` | 32 | 6 | 0 | `100.00%` | `20.88%` | `84.21%` | 噪声误报上升 |
+
+### 3.3 `qwen3-rerank` Layer 1 拒答阈值标定（65 题真实百炼 API 实测）
+
+基于 50 题库内（L1+L2）与 15 题库外（L4）真实打分（[rerank_threshold_calibration.json](file:///C:/Users/l/doc-intel-workbench/eval/reports/rerank_threshold_calibration.json)）：
+- **库内正样本分布**：`min = 0.8016`、`p10 = 0.8646`、`median = 0.9229`、`max = 1.0000`；
+- **库外负样本分布**：`min = 0.2248`、`median = 0.2532`、`p90 = 0.2990`、`max = 0.3110`（含 M2.5 半相关跨领域实测 `0.4821`）；
+- **标定默认拐点**：**`RAG_MIN_RERANK_SCORE = 0.55`** → L4 库外零 LLM 短路率 **`100.00% (15/15)`**，L1+L2 库内误杀率 **`0.00% (0/50)`**。
+
+### 3.4 M4 V1–V4 真实 API 消融对比（40 题 5 层等比例分层抽样，共 160 次实测）
+
+模型栈：Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4` + `qwen3-rerank`（`RAG_MIN_RERANK_SCORE = 0.55`），详见 [m4-ablation-eval-report.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m4-ablation-eval-report.md)：
+
+| 消融版本 | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 引用核验通过率 | P50 延迟 | 平均 Token |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **V1: Dense-Only Baseline** | 90.0% | 80.0% | 50.0% | **75.0%** | 17.9% | **100.0%** | 0.0% | 0.0% | 3,461 ms | 1,611 |
+| **V2: Hybrid RRF (+BM25)** | 100.0% | 80.0% | 62.5% | **82.1%** | 17.9% | **100.0%** | 0.0% | 65.7% | 3,358 ms | 1,753 |
+| **V3: Full M2 RAG (+Rerank+DualGate)** | 90.0% | 100.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | **69.2%** | 5,174 ms | 1,645 |
+| **V4: Full System (+Agent+SQL+Calc)** | **100.0%** | **100.0%** | **87.5%** | **96.4%** | **0.0%** | **91.7%** | 0.0%* | **60.0%** | 7,854 ms | 8,781 |
+
+> *注：V4 在 L1–L3 总命中率（`+21.4 pp`）、L3 跨源联合推理（`+37.5 pp`）与零库内误拒（`0.0%`）上全面领先 V1；而在纯库外题成本控制上，V3 通过 Layer 1 实现 100% 零 LLM 短路（`0` token），V4 需经过首轮规划再触发拒答（约 2,450 tokens）。前端因此保留 `RAG | Agent` 模式一键切换。
+
+### 3.5 安全护栏与自动化测试门禁
+
+- **对抗 SQL 注入拦截率**：`39 / 39`（**`100%`**，含多语句堆叠、数据修改 CTE、`pg_sleep` / `pg_read_file`、非白名单表与跨 Schema 访问，外加真实 PG16 `READ ONLY` 事务与 `statement_timeout` 实测）；
+- **对抗计算表达式拦截率**：`30 / 30`（**`100%`**，含 `__import__` / `__subclasses__` / `eval` / 除零 / `10**1000000` DoS / AST 超深）；
+- **前端安全与托管测试**：`0` 外部链接、`0` `eval`/`innerHTML` 漏洞、`5/5` 静态目录穿越拦截、真实浏览器 `1440×900` 与 `1280×800` 零控制台错误；
+- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -v` **`292 passed, 0 failed, 0 warnings`**。
+
+---
+
+## 4. 快速开始
+
+### 4.1 本地开发启动（Python 3.11 / 3.12 + PostgreSQL 16）
+
+```bash
+# 1. 创建虚拟环境并安装依赖
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev]"
+
+# 2. 配置环境变量（填入 Gemini + 阿里云百炼 / SiliconFlow API Key）
+cp .env.example .env
+
+# 3. 执行幂等 SQL 迁移（自动创建 8 张核心表与状态机约束）
+python -m app.db.migrate
+
+# 4. 一键幂等导入 5 份演示语料（年报 + 审批/差旅制度 + 3 份合同，含 1 条常驻 OPEN 复核项）
+python -m scripts.seed_demo_corpus --offline-fallback-only
+
+# 5. 启动单 Worker 异步服务并访问 http://127.0.0.1:8000/
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+### 4.2 2 核 2G 云服务器 Docker Compose 一键部署
+
+完整调优参数、Swap 建议、SSE 排障与备份恢复命令见 [docs/deployment-2c2g.md](file:///C:/Users/l/doc-intel-workbench/docs/deployment-2c2g.md)：
+
+```bash
+cp .env.example .env   # 填入生产密钥与 POSTGRES_PASSWORD
+docker compose up -d --build
+curl -fsS http://127.0.0.1/health
+docker compose exec app python -m scripts.seed_demo_corpus --offline-fallback-only
+```
+
+### 4.3 运行评测与测试套件
+
+```bash
+ruff check app scripts eval tests
+pytest -v
+python -m eval.eval_extraction
+python -m eval.calibrate_rerank_threshold
+python -m eval.eval_ablation --variants v1,v2,v3,v4 --limit 40 --rpm 18 --resume
+```
+
+---
+
+## 5. 目录结构与文档索引
+
+```text
+doc-intel-workbench/
+├── app/                     # FastAPI 入口、配置中心、ORM/SQL 迁移、API 与 6 大领域服务
+├── configs/                 # YAML 声明式清洗规则（mappings/）与版本化纯文本 Prompt（prompts/）
+├── data/demo_corpus/        # 确定性生成的轻量演示 PDF 种子包（总计 ~17 KB）
+├── deploy/                  # 2C2G Nginx 反向代理与 SSE 防缓冲配置
+├── docs/                    # 架构红线、各阶段规格、bad_cases.md、2C2G 部署手册与实测报告
+├── eval/                    # 100 题分层评测集、阈值标定与 V1-V4 消融门禁脚本
+├── frontend/                # 零构建纯原生 HTML/CSS/ES Module JS 工作台
+├── scripts/                 # 演示语料幂等种子脚本与退化扫描件生成脚本
+├── tests/                   # 292 项单元测试、安全护栏测试与真实 PG16+Chroma 集成测试
+├── Dockerfile               # 多阶段非 root 精简生产镜像
+└── docker-compose.yml       # 2C2G 内存限额编排（PG16 + 单 Worker App + Nginx）
+```
+
+- 全局架构红线：[docs/00-project-rules.md](file:///C:/Users/l/doc-intel-workbench/docs/00-project-rules.md)
+- 真实工程排坑复盘录：[docs/bad_cases.md](file:///C:/Users/l/doc-intel-workbench/docs/bad_cases.md)
+- 2C2G 云服务器部署手册：[docs/deployment-2c2g.md](file:///C:/Users/l/doc-intel-workbench/docs/deployment-2c2g.md)
+- 百题分层与 V1–V4 消融实测报告：[docs/reports/m4-ablation-eval-report.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m4-ablation-eval-report.md)
+
+---
+
+## 6. 已知局限与后续演进方向
+
+1. **进程内 BM25 单 Worker 边界**：当前采用单 Worker + 异步 I/O 适配 2C2G 轻量部署；若未来扩展至多副本水平扩容，可将词法索引平滑替换为 PostgreSQL `pg_trgm` / `pg_search` 或外部轻量搜索引擎以解除单进程约束。
+2. **Agent 模式的库外题前置短路优化**：M4 消融表明 V4 相比 V3 在纯库外题（L4）上多消耗一轮规划 Token；后续可在 `AgentRunner` 入口引入轻量只读意图分类器或快速 Layer 1 预检，兼顾 V4 的 96.4% 跨源准确率与 V3 的 100% 零 Token 短路成本优势。
+3. **扫描件高精度版面 OCR**：当前通过 `OCRProvider` 协议解耦了 Stub 与 Gemini 多模态 OCR，并预留了可选 `RapidOCR` 扩展槽位；面向超高页数纯扫描合同库时，可按页级异步任务队列引入批量并发限流与版面区域级 OCR 坐标映射。

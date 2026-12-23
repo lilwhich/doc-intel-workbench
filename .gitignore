@@ -13,7 +13,9 @@ build/
 .env.local
 
 # Local runtime data & temporary debug outputs
-data/
+data/*
+!data/demo_corpus/
+data/demo_corpus/*精华版*.pdf
 tmp_debug/
 
 # Testing & tooling

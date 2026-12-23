@@ -113,7 +113,7 @@ class Settings(BaseSettings):
     rag_rrf_k: int = Field(default=60, ge=1)
     rag_rrf_top_m: int = Field(default=15, ge=1, le=100)
     rag_rerank_top_k: int = Field(default=5, ge=1, le=20)
-    rag_min_rerank_score: float = Field(default=0.35, ge=0.0, le=1.0)
+    rag_min_rerank_score: float = Field(default=0.55, ge=0.0, le=1.0)
     rag_min_citation_fuzzy: float = Field(default=0.55, ge=0.0, le=1.0)
     rag_answer_prompt_file: str = "rag_answer_v1.txt"
     rag_auto_index_on_extract: bool = True
@@ -125,8 +125,8 @@ class Settings(BaseSettings):
     calc_max_expr_length: int = Field(default=256, ge=16, le=2048)
     calc_max_ast_depth: int = Field(default=20, ge=4, le=100)
     calc_max_exponent: int = Field(default=100, ge=1, le=1000)
-    agent_max_steps: int = Field(default=4, ge=1, le=12)
-    agent_max_total_tokens: int = Field(default=24000, ge=1000, le=200000)
+    agent_max_steps: int = Field(default=6, ge=1, le=12)
+    agent_max_total_tokens: int = Field(default=40000, ge=1000, le=200000)
     agent_timeout_seconds: float = Field(default=45.0, gt=0)
     agent_system_prompt_file: str = "agent_system_v1.txt"
     sql_schema_context_file: str = "sql_schema_context_v1.txt"

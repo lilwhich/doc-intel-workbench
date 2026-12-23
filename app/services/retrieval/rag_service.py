@@ -89,8 +89,16 @@ class RAGService:
         evidence_text = _build_evidence_prompt_block(evidences)
         return template.format(evidence_text=evidence_text, question=question)
 
-    async def answer(self, request: ChatRequest) -> ChatResponse:
-        """同步 JSON 问答入口（供评测脚本与集成测试调用）。"""
+    async def answer(
+        self,
+        request: ChatRequest,
+        *,
+        enable_bm25: bool = True,
+        enable_rerank: bool = True,
+        enable_layer1_refusal: bool = True,
+        enable_citation_verify: bool = True,
+    ) -> ChatResponse:
+        """同步 JSON 问答入口（供评测脚本与集成测试调用，支持消融开关且默认全开）。"""
         trace_id = uuid.uuid4()
         start_ts = time.perf_counter()
         token_usage = TokenUsage()
@@ -102,6 +110,9 @@ class RAGService:
                 doc_ids=request.doc_ids,
                 doc_category=request.doc_category,
                 top_k=request.top_k,
+                enable_bm25=enable_bm25,
+                enable_rerank=enable_rerank,
+                enable_layer1_refusal=enable_layer1_refusal,
             )
             retrieval_debug = dict(retrieval.retrieval_debug)
 
@@ -134,12 +145,24 @@ class RAGService:
                     refusal_layer = None
                     route_type = "RAG_ONLY"
 
-                summary = self._verifier.verify(
-                    answer_text=answer_text,
-                    evidences=retrieval.evidences,
-                    is_refused=is_refused,
-                    refusal_layer=refusal_layer,
-                )
+                if enable_citation_verify:
+                    summary = self._verifier.verify(
+                        answer_text=answer_text,
+                        evidences=retrieval.evidences,
+                        is_refused=is_refused,
+                        refusal_layer=refusal_layer,
+                    )
+                else:
+                    summary = CitationsSummary(
+                        citations=[],
+                        is_refused=is_refused,
+                        refusal_layer=refusal_layer,
+                        verified_count=0,
+                        dropped_count=0,
+                        uncited_answer=not is_refused,
+                        sentence_verified_count=0,
+                        sentence_dropped_count=0,
+                    )
                 latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
 
             await self._persist_trace(

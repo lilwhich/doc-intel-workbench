@@ -8,12 +8,14 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy import func, select, text
 
 from app.api.documents import router as documents_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_review import router as review_router
 from app.api.routes_traces import router as traces_router
 from app.config import Settings, get_settings
+from app.db.models import Document
 from app.db.session import DatabaseManager, get_db_manager, set_db_manager
 from app.errors import AppError, NotFoundError
 from app.services.agent.llm_tools_client import (
@@ -221,8 +223,37 @@ def create_app(
         )
 
     @app.get("/health", tags=["system"])
-    async def health() -> dict[str, str]:
-        return {"status": "ok", "app": cfg.app_name}
+    async def health(request: Request) -> JSONResponse:
+        idx_mgr: IndexManager | None = getattr(request.app.state, "index_manager", None)
+        bm25_chunks = await idx_mgr.bm25_index.count() if idx_mgr is not None else 0
+        db_ok = False
+        indexed_docs = 0
+
+        try:
+            async with manager.session_factory() as session:
+                await session.execute(text("SELECT 1"))
+                indexed_docs = int(
+                    (
+                        await session.execute(
+                            select(func.count(Document.id)).where(Document.status == "INDEXED")
+                        )
+                    ).scalar_one()
+                )
+            db_ok = True
+        except Exception:
+            db_ok = False
+
+        payload = {
+            "status": "ok" if db_ok else "degraded",
+            "app": cfg.app_name,
+            "db_ok": db_ok,
+            "indexed_docs": indexed_docs,
+            "bm25_chunks": bm25_chunks,
+        }
+        return JSONResponse(
+            status_code=status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=payload,
+        )
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> Response:

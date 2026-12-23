@@ -133,6 +133,9 @@ class HybridRetriever:
         doc_category: str | None = None,
         top_k: int | None = None,
         stage_callback: StageCallback | None = None,
+        enable_bm25: bool = True,
+        enable_rerank: bool = True,
+        enable_layer1_refusal: bool = True,
     ) -> HybridRetrievalResult:
         effective_top_k = top_k or self._settings.rag_rerank_top_k
         doc_id_set = set(doc_ids) if doc_ids else None
@@ -179,14 +182,17 @@ class HybridRetriever:
         )
         dense_hits = [(cid, sc) for cid, sc in raw_dense_hits if cid in indexed_map]
 
-        # 2. Sparse 路：BM25 + jieba 检索（已过滤 0 分无关块）
-        bm25_raw = await self._index_manager.bm25_index.search(
-            question,
-            top_k=self._settings.rag_bm25_top_k,
-            doc_ids=doc_id_set,
-            doc_category=doc_category,
-        )
-        bm25_hits = [(rec.chunk_id, sc) for rec, sc in bm25_raw]
+        # 2. Sparse 路：BM25 + jieba 检索（已过滤 0 分无关块；消融 V1 可显式关闭）
+        if enable_bm25:
+            bm25_raw = await self._index_manager.bm25_index.search(
+                question,
+                top_k=self._settings.rag_bm25_top_k,
+                doc_ids=doc_id_set,
+                doc_category=doc_category,
+            )
+            bm25_hits = [(rec.chunk_id, sc) for rec, sc in bm25_raw]
+        else:
+            bm25_hits = []
 
         # 3. RRF 倒数排名融合
         rrf_candidates = rrf_fuse(
@@ -214,52 +220,93 @@ class HybridRetriever:
                 },
             )
 
-        # 4. Rerank API 重排（送入 context_prefix + content，失败绝不伪造假分）
-        if stage_callback is not None:
-            await stage_callback("reranking")
-
+        # 4. Rerank API 重排（送入 context_prefix + content；消融 V1/V2 可显式关闭）
         candidate_records = [indexed_map[item["chunk_id"]] for item in rrf_candidates]
-        rerank_docs = [
-            build_retrieval_text(rec.context_prefix, rec.content) for rec in candidate_records
-        ]
-        rerank_res = await self._rerank_provider.rerank(
-            query=question,
-            documents=rerank_docs,
-            top_n=min(effective_top_k, len(rerank_docs)),
-        )
-
         evidences: list[RetrievedEvidence] = []
-        for rank_idx, rr_item in enumerate(rerank_res.items[:effective_top_k], start=1):
-            rec = candidate_records[rr_item.index]
-            rrf_info = rrf_candidates[rr_item.index]
-            evidences.append(
-                RetrievedEvidence(
-                    cite_key=f"C{rank_idx}",
-                    chunk_id=rec.chunk_id,
-                    doc_id=rec.doc_id,
-                    file_name=rec.file_name,
-                    doc_category=rec.doc_category,
-                    chunk_type=rec.chunk_type,
-                    page_num=rec.page_num,
-                    section_title=rec.section_title,
-                    context_prefix=rec.context_prefix,
-                    content=rec.content,
-                    bbox=rec.bbox,
-                    dense_rank=rrf_info["dense_rank"],
-                    dense_score=rrf_info["dense_score"],
-                    bm25_rank=rrf_info["bm25_rank"],
-                    bm25_score=rrf_info["bm25_score"],
-                    rrf_score=rrf_info["rrf_score"],
-                    rerank_score=round(float(rr_item.relevance_score), 6),
-                )
+        rerank_latency_ms = 0
+
+        if enable_rerank:
+            if stage_callback is not None:
+                await stage_callback("reranking")
+
+            rerank_docs = [
+                build_retrieval_text(rec.context_prefix, rec.content) for rec in candidate_records
+            ]
+            rerank_res = await self._rerank_provider.rerank(
+                query=question,
+                documents=rerank_docs,
+                top_n=min(effective_top_k, len(rerank_docs)),
             )
+            rerank_latency_ms = rerank_res.latency_ms
+
+            for rank_idx, rr_item in enumerate(rerank_res.items[:effective_top_k], start=1):
+                rec = candidate_records[rr_item.index]
+                rrf_info = rrf_candidates[rr_item.index]
+                evidences.append(
+                    RetrievedEvidence(
+                        cite_key=f"C{rank_idx}",
+                        chunk_id=rec.chunk_id,
+                        doc_id=rec.doc_id,
+                        file_name=rec.file_name,
+                        doc_category=rec.doc_category,
+                        chunk_type=rec.chunk_type,
+                        page_num=rec.page_num,
+                        section_title=rec.section_title,
+                        context_prefix=rec.context_prefix,
+                        content=rec.content,
+                        bbox=rec.bbox,
+                        dense_rank=rrf_info["dense_rank"],
+                        dense_score=rrf_info["dense_score"],
+                        bm25_rank=rrf_info["bm25_rank"],
+                        bm25_score=rrf_info["bm25_score"],
+                        rrf_score=rrf_info["rrf_score"],
+                        rerank_score=round(float(rr_item.relevance_score), 6),
+                    )
+                )
+        else:
+            paired = zip(
+                candidate_records[:effective_top_k],
+                rrf_candidates[:effective_top_k],
+                strict=True,
+            )
+            for rank_idx, (rec, rrf_info) in enumerate(paired, start=1):
+                fallback_score = (
+                    float(rrf_info["dense_score"])
+                    if (not enable_bm25 and rrf_info["dense_score"] is not None)
+                    else float(rrf_info["rrf_score"])
+                )
+                evidences.append(
+                    RetrievedEvidence(
+                        cite_key=f"C{rank_idx}",
+                        chunk_id=rec.chunk_id,
+                        doc_id=rec.doc_id,
+                        file_name=rec.file_name,
+                        doc_category=rec.doc_category,
+                        chunk_type=rec.chunk_type,
+                        page_num=rec.page_num,
+                        section_title=rec.section_title,
+                        context_prefix=rec.context_prefix,
+                        content=rec.content,
+                        bbox=rec.bbox,
+                        dense_rank=rrf_info["dense_rank"],
+                        dense_score=rrf_info["dense_score"],
+                        bm25_rank=rrf_info["bm25_rank"],
+                        bm25_score=rrf_info["bm25_score"],
+                        rrf_score=rrf_info["rrf_score"],
+                        rerank_score=round(fallback_score, 6),
+                    )
+                )
 
         top_rerank = max((ev.rerank_score for ev in evidences), default=None)
-        layer1_refused = (
-            not evidences
-            or top_rerank is None
-            or top_rerank < self._settings.rag_min_rerank_score
-        )
+        if enable_layer1_refusal:
+            layer1_refused = (
+                not evidences
+                or top_rerank is None
+                or top_rerank < self._settings.rag_min_rerank_score
+            )
+        else:
+            layer1_refused = not evidences
+
         refusal_reason = None
         if layer1_refused:
             min_sc = self._settings.rag_min_rerank_score
@@ -276,7 +323,10 @@ class HybridRetriever:
             "rrf_candidates": len(rrf_candidates),
             "rerank_returned": len(evidences),
             "embedding_latency_ms": emb_res.latency_ms,
-            "rerank_latency_ms": rerank_res.latency_ms,
+            "rerank_latency_ms": rerank_latency_ms,
+            "enable_bm25": enable_bm25,
+            "enable_rerank": enable_rerank,
+            "enable_layer1_refusal": enable_layer1_refusal,
             "top_rerank_score": top_rerank,
             "min_rerank_score": self._settings.rag_min_rerank_score,
             "layer1_refused": layer1_refused,
