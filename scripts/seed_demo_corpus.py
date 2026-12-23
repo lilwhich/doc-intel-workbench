@@ -56,7 +56,6 @@ FALLBACK_REPORT_FILENAME = "南方黑芝麻2024年年度报告_精简财报样�
 
 DEFAULT_LOCAL_ANNUAL_REPORT_CANDIDATES: tuple[Path, ...] = (
     PROJECT_ROOT / "data" / "samples" / "黑芝麻年报-精华版11页.pdf",
-    Path(r"C:\Users\l\Downloads\黑芝麻年报-精华版11页.pdf"),
 )
 
 

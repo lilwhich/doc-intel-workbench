@@ -1,6 +1,28 @@
 # DocIntel Workbench — 企业文档解析、清洗复核与跨源智能问答工作台
 
+[![CI](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 面向企业**合同、制度与财务报表**的端到端智能文档处理与问答工程工作台。系统围绕**双轨入库（非结构化检索 + 结构化台账）→ 三层确定性人工复核闭环（HITL）→ 受控跨源 Agent（只读 Text-to-SQL + 安全计算器 + 混合检索）**构建，全栈零黑盒编排框架（零 LangChain / LlamaIndex / LangGraph）、零本地重型模型加载、零前端构建脚手架，专为 **2 核 2G 云服务器**稳定部署优化。
+
+---
+
+## 工作台实拍预览（Live Workbench Preview）
+
+1. **跨源流式问答与 PDF 原页坐标高亮**：`Agent` 模式下联动 `sql_query`、`safe_calc` 与 `doc_search` 分阶段流式输出，流尾确定性核验 `[C#]` 角标（通过亮蓝 / 拦截置灰），点击后按归一化 `[0, 1]` `bbox` 在原页 PNG 上像素级框选定位。
+
+   ![跨源流式问答与原页 BBox 高亮](docs/assets/workbench-chat-bbox.png)
+
+2. **全链路 `trace_id` 调试面板**：结构化还原端到端耗时、Token 消耗、Dense / BM25 / RRF / Rerank 各路候选分数、SQL 执行与自修复轨迹及句级引用核验明细。
+
+   ![全链路 trace_id 调试面板](docs/assets/workbench-trace-debugger.png)
+
+3. **左右对照人工复核工作台（Human-in-the-Loop）**：左侧告警队列、中栏 `ResizeObserver` 自适应原页 `evidence_bbox` 高亮、右侧展示 `TIER1/2/3` 触发原因、字段清洗血缘与 `Resolve / Reject` 回写表单，修正后单事务落盘审计日志并热同步回向量库。
+
+   ![左右对照人工复核工作台](docs/assets/workbench-hitl-review.png)
 
 ---
 
@@ -65,7 +87,7 @@ flowchart LR
 
 ### 3.1 M1.5 解析与切分优化（真实 141 页上市公司年报《南方黑芝麻2024年年度报告全文.pdf》）
 
-详见 [m1-annual-report-diagnostic-after.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m1-annual-report-diagnostic-after.md)：
+详见 [m1-annual-report-diagnostic-after.md](docs/reports/m1-annual-report-diagnostic-after.md)：
 
 | 核心指标 | 修复前（M1 基线） | 修复后（M1.5） | 改善幅度 |
 | :--- | :---: | :---: | :---: |
@@ -78,7 +100,7 @@ flowchart LR
 
 ### 3.2 结构化清洗与三层门控阈值标定（`python -m eval.eval_extraction`）
 
-基于 22 份合同/报表样本（182 个字段，32 个真实脏错误），详见 [m1-part2-extraction-cleaning-review-receipt.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m1-part2-extraction-cleaning-review-receipt.md)：
+基于 22 份合同/报表样本（182 个字段，32 个真实脏错误），详见 [m1-part2-extraction-cleaning-review-receipt.md](docs/reports/m1-part2-extraction-cleaning-review-receipt.md)：
 
 | `min_fuzzy_score` | 拦截错误 (TP) | 误报 (FP) | 漏拦 (FN) | 错误拦截召回率 | 人工复核率 | 精确率 | 结论 |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -88,14 +110,14 @@ flowchart LR
 
 ### 3.3 `qwen3-rerank` Layer 1 拒答阈值标定（65 题真实百炼 API 实测）
 
-基于 50 题库内（L1+L2）与 15 题库外（L4）真实打分（[rerank_threshold_calibration.json](file:///C:/Users/l/doc-intel-workbench/eval/reports/rerank_threshold_calibration.json)）：
+基于 50 题库内（L1+L2）与 15 题库外（L4）真实打分（[rerank_threshold_calibration.json](eval/reports/rerank_threshold_calibration.json)）：
 - **库内正样本分布**：`min = 0.8016`、`p10 = 0.8646`、`median = 0.9229`、`max = 1.0000`；
 - **库外负样本分布**：`min = 0.2248`、`median = 0.2532`、`p90 = 0.2990`、`max = 0.3110`（含 M2.5 半相关跨领域实测 `0.4821`）；
 - **标定默认拐点**：**`RAG_MIN_RERANK_SCORE = 0.55`** → L4 库外零 LLM 短路率 **`100.00% (15/15)`**，L1+L2 库内误杀率 **`0.00% (0/50)`**。
 
 ### 3.4 M4 V1–V4 真实 API 消融对比（40 题 5 层等比例分层抽样，共 160 次实测）
 
-模型栈：Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4` + `qwen3-rerank`（`RAG_MIN_RERANK_SCORE = 0.55`），详见 [m4-ablation-eval-report.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m4-ablation-eval-report.md)：
+模型栈：Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4` + `qwen3-rerank`（`RAG_MIN_RERANK_SCORE = 0.55`），详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)：
 
 | 消融版本 | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 引用核验通过率 | P50 延迟 | 平均 Token |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -140,7 +162,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 
 ### 4.2 2 核 2G 云服务器 Docker Compose 一键部署
 
-完整调优参数、Swap 建议、SSE 排障与备份恢复命令见 [docs/deployment-2c2g.md](file:///C:/Users/l/doc-intel-workbench/docs/deployment-2c2g.md)：
+完整调优参数、Swap 建议、SSE 排障与备份恢复命令见 [docs/deployment-2c2g.md](docs/deployment-2c2g.md)：
 
 ```bash
 cp .env.example .env   # 填入生产密钥与 POSTGRES_PASSWORD
@@ -178,10 +200,10 @@ doc-intel-workbench/
 └── docker-compose.yml       # 2C2G 内存限额编排（PG16 + 单 Worker App + Nginx）
 ```
 
-- 全局架构红线：[docs/00-project-rules.md](file:///C:/Users/l/doc-intel-workbench/docs/00-project-rules.md)
-- 真实工程排坑复盘录：[docs/bad_cases.md](file:///C:/Users/l/doc-intel-workbench/docs/bad_cases.md)
-- 2C2G 云服务器部署手册：[docs/deployment-2c2g.md](file:///C:/Users/l/doc-intel-workbench/docs/deployment-2c2g.md)
-- 百题分层与 V1–V4 消融实测报告：[docs/reports/m4-ablation-eval-report.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m4-ablation-eval-report.md)
+- 全局架构红线：[docs/00-project-rules.md](docs/00-project-rules.md)
+- 真实工程排坑复盘录：[docs/bad_cases.md](docs/bad_cases.md)
+- 2C2G 云服务器部署手册：[docs/deployment-2c2g.md](docs/deployment-2c2g.md)
+- 百题分层与 V1–V4 消融实测报告：[docs/reports/m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)
 
 ---
 

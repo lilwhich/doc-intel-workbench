@@ -1,10 +1,10 @@
 # M2.5 真实 API 端到端冒烟复测报告（Gemini + 阿里云百炼 DashScope）
 
 > **复测日期**：2026-12-23  
-> **测试目标文档**：`C:\Users\l\Downloads\黑芝麻年报-精华版11页.pdf`（`10,092,349` 字节 ≈ `9.62 MB`，11 页，100% 原生电子文本）  
+> **测试目标文档**：`data/samples/<annual_report_11p>.pdf`（`10,092,349` 字节 ≈ `9.62 MB`，11 页，100% 原生电子文本）  
 > **模型栈（脱敏）**：Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4`（`/compatible-mode/v1`，`batch_size=10`）+ 阿里云百炼 `qwen3-rerank`（`/compatible-api/v1/reranks`）  
 > **安全核查**：`git check-ignore -v .env` 命中 `.gitignore:12:.env`，全文与运行日志零明文 API Key。  
-> **基线保留**：旧基线报告 [m2-real-api-smoke-report.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m2-real-api-smoke-report.md) 保持完整未覆盖。  
+> **基线保留**：旧基线报告 [m2-real-api-smoke-report.md](m2-real-api-smoke-report.md) 保持完整未覆盖。  
 > **静态检查与回归单测**：`ruff check app scripts eval tests` **0 错误**；`pytest -v` **183/183 通过（0 失败，0 警告）**（在原 155 项基线上新增 28 项 M2.5 回归单测，覆盖百炼 `/compatible-api/v1/reranks` 路径不重复拼接、`batch_size=10` 分批、期末时点日期与非法/非季末日期校验、复合标签锚定与臆造标签拦截、同 `cite_key` 聚合去重与一过一败合并）。
 
 ---

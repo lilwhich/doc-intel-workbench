@@ -1,6 +1,6 @@
 # M1.5 解析与切分定点修复（Hotfix）前后量化对比与验收报告
 
-> **测试对象**：`C:\Users\l\Downloads\南方黑芝麻2024年年度报告全文.pdf`（141 页，2.67 MB）  
+> **测试对象**：`data/samples/<annual_report_141p>.pdf`（141 页，2.67 MB）  
 > **修复前基线报告**：`docs/reports/m1-annual-report-diagnostic.md`（保留未覆盖）  
 > **测试日期**：2026-12-23  
 > **变更范围**：严格限定于 `app/services/ingestion/pdf_parser.py`、`app/services/ingestion/office_parser.py`、`app/services/ingestion/chunker.py` 及对应回归单测（`tests/test_parsers.py`、`tests/test_chunker.py`），未修改配置阈值，未提前引入 `02`/`03` 模块。

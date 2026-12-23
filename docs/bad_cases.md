@@ -6,7 +6,7 @@
 
 ## Case 1：Word 单元格底纹矩形引发 3 倍幻影列膨胀与空单元格向下抄数污染（P0）
 
-- **复现来源**：[m1-annual-report-diagnostic.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m1-annual-report-diagnostic.md) vs [m1-annual-report-diagnostic-after.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m1-annual-report-diagnostic-after.md)（真实 141 页《南方黑芝麻2024年年度报告全文.pdf》）
+- **复现来源**：[m1-annual-report-diagnostic.md](reports/m1-annual-report-diagnostic.md) vs [m1-annual-report-diagnostic-after.md](reports/m1-annual-report-diagnostic-after.md)（真实 141 页《南方黑芝麻2024年年度报告全文.pdf》）
 - **线上/压测现象**：
   1. 原生 3 列的第 3 页《合并资产负债表》被 `pdfplumber` 拆成 `9` 列（裁剪后仍余 `7` 列），原生 5 列的第 127 页《报告分部财务信息表》膨胀成 `11` 列；
   2. 第 3 页 `结算备付金` 原本金额列为空，却被向上/向左兜底逻辑错误填入了上一行 `货币资金` 的 `230,736,071.85`，造成严重财务数据污染；全篇单行金额出现 ≥ 3 次虚假幻影重复的表块高达 **`184 / 791`（23.3%）**；
@@ -14,7 +14,7 @@
 - **根因剖析**：
   1. Word/WPS 导出 PDF 时为斑马纹单元格绘制了大量 `stroke=False` 的纯填充背景矩形，其边缘与外框线形成亚毫米级平行缝隙，被 `pdfplumber` 误判为独立表格竖线，同时催生出被大表包裹的嵌套伪小表；
   2. 初版合并单元格回填代码包含无几何依据的 `elif r_idx > 0` 向下兜底抄数，把真实空单元格当成了纵向合并单元格。
-- **工程根治**（[pdf_parser.py](file:///C:/Users/l/doc-intel-workbench/app/services/ingestion/pdf_parser.py)、[office_parser.py](file:///C:/Users/l/doc-intel-workbench/app/services/ingestion/office_parser.py)）：
+- **工程根治**（[pdf_parser.py](../app/services/ingestion/pdf_parser.py)、[office_parser.py](../app/services/ingestion/office_parser.py)）：
   1. 在 `find_tables()` 前通过 `_keep_non_shading_objects` 过滤 `stroke=False` 且宽高 `> 2.5pt` 的纯填充底纹矩形，并剔除被同页更大表格覆盖率 `> 85%` 的嵌套伪小表；
   2. 彻底删除无几何依据的兜底抄数，严格要求网格中心点落在真实物理合并单元格 `bbox` 内部才回填，独立空单元格忠实保留 `""`；
   3. 窄列折行数值片段（含 `,`/`.`/`%`）与非句末中文折行无缝拼接，并补充 4 条件保守跨页无表头续表表头继承。
@@ -27,10 +27,10 @@
 
 ## Case 2：`pdfplumber` 逐页未清缓存引发 141 页解析内存净增 `+683.9 MB`（P1，2C2G OOM 红线）
 
-- **复现来源**：[m1-annual-report-diagnostic-after.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m1-annual-report-diagnostic-after.md)
+- **复现来源**：[m1-annual-report-diagnostic-after.md](reports/m1-annual-report-diagnostic-after.md)
 - **现象**：单进程解析一份仅 `2.67 MB` 的 141 页电子 PDF，RSS 内存竟从基线暴涨 **`+683.9 MB`**（峰值工作集 **`825.8 MB`**），在 2 核 2G 云服务器上并发 2 个任务即可直接触发 Linux OOM Killer。
 - **根因剖析**：`pdfplumber.Page` 会在内部缓存解析后的 `chars`、`rects`、`curves`、`edges` 以及 `filter()` 派生页对象，在 141 页循环结束前所有页对象一直挂在 `pdf.pages` 列表中无法被 GC 回收。
-- **工程根治**（[pdf_parser.py](file:///C:/Users/l/doc-intel-workbench/app/services/ingestion/pdf_parser.py)）：
+- **工程根治**（[pdf_parser.py](../app/services/ingestion/pdf_parser.py)）：
   - 在逐页解析 `finally` 块中显式调用 `filtered_page.flush_cache()`、`plumber_page.flush_cache()` 与 `plumber_page.close()`，每处理 20 页主动触发一次 `gc.collect()`。
 - **量化收益**：
   - 141 页解析 RSS 内存净增长：**`+683.9 MB → +26.2 MB`（下降 `96.2%`）**；
@@ -40,13 +40,13 @@
 
 ## Case 3：真实年报多级表头、期末时点日期与分部间抵销触发 Tier 1 跨字段勾稽（P1）
 
-- **复现来源**：[m2-real-api-smoke-report.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m2-real-api-smoke-report.md)、[m2-real-api-smoke-report-after.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m2-real-api-smoke-report-after.md)
+- **复现来源**：[m2-real-api-smoke-report.md](reports/m2-real-api-smoke-report.md)、[m2-real-api-smoke-report-after.md](reports/m2-real-api-smoke-report-after.md)
 - **现象**：
   1. 真实年报资产负债表表头写作 `"2024年12月31日"` 而非 `"2024年度"`，初版 `normalize_fiscal_period` 未兼容期末时点日期，导致触发 `TIER1_RULE` 回退 `UNKNOWN-PERIOD`；
   2. 真实年报分部表披露：食品业营收 `1,793,140,500.79` + 电商业营收 `699,379,566.36` = `2,492,520,067.15`，而合并总营业收入为 `2,464,511,024.69`（差额为 `分部间抵销 28,009,042.46`），相对偏差 **`1.14% > 1%`**；
   3. 模型组合 `食品业-营业收入`、`南方黑芝麻集团股份有限公司（合并）` 等复合口径标签时，因原表单元格分开存放行/列头，引发 3 条 `entity_name`/`metric_name` 的 `TIER2_GROUNDING` 误拦。
 - **工程根治**：
-  1. 在 [registry.py](file:///C:/Users/l/doc-intel-workbench/app/services/cleaning/registry.py) 中扩展 `normalize_fiscal_period` 兼容合法日历年末/季末时点日期（`12月31日 -> YYYY-FY`、`6月30日 -> YYYY-H1`、`3月31日 -> YYYY-Q1`、`9月30日 -> YYYY-Q3`），同时继续严格拒绝 `2024-02-30` 与非季末日期；
+  1. 在 [registry.py](../app/services/cleaning/registry.py) 中扩展 `normalize_fiscal_period` 兼容合法日历年末/季末时点日期（`12月31日 -> YYYY-FY`、`6月30日 -> YYYY-H1`、`3月31日 -> YYYY-Q1`、`9月30日 -> YYYY-Q3`），同时继续严格拒绝 `2024-02-30` 与非季末日期；
   2. 保留 `report_component_sum_tolerance (<= 1%)` 跨字段勾稽不放松，让 `1.14%` 真实会计抵销差异自动进入 `review_queue`，由人工确认后走 `Resolve -> 审计日志 -> 热同步向量库` 闭环（`audit_logs.vector_synced = 5/5 TRUE`）；
   3. 仅针对非数值标签字段 `entity_name`/`metric_name` 做核心词拆段锚定校验（`数值/金额/日期` 100% 保持严格零放松），使复合标签误拦从 `3` 降至 **`0`**。
 
@@ -54,14 +54,14 @@
 
 ## Case 4：切换阿里云百炼 `text-embedding-v4` 与 `qwen3-rerank` 引发批上限、路径拼接与阈值漂移（P0/P1）
 
-- **复现来源**：[m2-real-api-smoke-report-after.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m2-real-api-smoke-report-after.md)、[rerank_threshold_calibration.json](file:///C:/Users/l/doc-intel-workbench/eval/reports/rerank_threshold_calibration.json)
+- **复现来源**：[m2-real-api-smoke-report-after.md](reports/m2-real-api-smoke-report-after.md)、[rerank_threshold_calibration.json](../eval/reports/rerank_threshold_calibration.json)
 - **现象**：
   1. 百炼 `text-embedding-v4` 严格限制单批最多 `10` 条文本，超出即报 HTTP 400；
   2. 百炼 Rerank 兼容端点为 `/compatible-api/v1/reranks`，初版客户端无条件拼接 `/rerank` 导致 404；
   3. 沿用 `bge-reranker-v2-m3` 的默认阈值 `RAG_MIN_RERANK_SCORE = 0.35` 后，M2.5 实测库外差旅题在 `qwen3-rerank` 下得分 `0.482099 > 0.35`，穿透 Layer 1 落入 Layer 2 多消耗了 1 次 LLM 调用（`932` tokens）。
 - **工程根治**：
   1. 将 `embedding_batch_size` 默认下调为 `10`；加固 `HTTPRerankClient` 端点拼装逻辑，检测末尾为 `/reranks`、`/rerank`、`/text-rerank` 时直接 POST 不再重复拼接；
-  2. 构建 [calibrate_rerank_threshold.py](file:///C:/Users/l/doc-intel-workbench/eval/calibrate_rerank_threshold.py)，对 65 道真实分层题（50 道库内 L1+L2 + 15 道库外 L4）执行真实百炼混合检索与 `qwen3-rerank` 打分：
+  2. 构建 [calibrate_rerank_threshold.py](../eval/calibrate_rerank_threshold.py)，对 65 道真实分层题（50 道库内 L1+L2 + 15 道库外 L4）执行真实百炼混合检索与 `qwen3-rerank` 打分：
      - **库内正样本（50 题）**：`min = 0.801636`、`p10 = 0.864611`、`median = 0.922948`、`max = 1.000000`；
      - **库外负样本（15 题）**：`min = 0.224767`、`median = 0.253192`、`p90 = 0.298965`、`max = 0.311024`；
   3. 正式将 `RAG_MIN_RERANK_SCORE` 默认值更新为 **`0.55`**——处于 `[0.311, 0.802]` 宽裕间隔中央，既保证 L4 **100%（15/15）零 LLM 调用短路** 且库内误杀率 **0.00%（0/50）**，又能拦截 M2.5 暴露的 `0.482` 半相关跨领域问句。
@@ -70,11 +70,11 @@
 
 ## Case 5：Gemini 3.5 多轮 Function Calling 的 `thoughtSignature`、SQL 报错自修复与 `MAX_STEPS` 收敛（P1）
 
-- **复现来源**：[m3-agent-real-api-smoke-report.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m3-agent-real-api-smoke-report.md)
+- **复现来源**：[m3-agent-real-api-smoke-report.md](reports/m3-agent-real-api-smoke-report.md)
 - **现象与隐患**：
   1. Gemini 3.x 系列在多轮 `functionCall` 响应中携带加密 `thoughtSignature` 字段；若客户端手工重构 `model` 消息而丢弃该字段，第二轮回传 `functionResponse` 时上游会直接报 **HTTP 400**；
   2. 线上实测中模型首步偶发写出错误表前缀 `contract_ledger.contract_no`（实际查 `financial_metrics_ledger`）触发 PG 语法报错；当自修复额外占满 4 步预算时，若无受控收口机制会直接报错或死循环烧光 Token。
-- **工程根治**（[llm_tools_client.py](file:///C:/Users/l/doc-intel-workbench/app/services/agent/llm_tools_client.py)、[runner.py](file:///C:/Users/l/doc-intel-workbench/app/services/agent/runner.py)）：
+- **工程根治**（[llm_tools_client.py](../app/services/agent/llm_tools_client.py)、[runner.py](../app/services/agent/runner.py)）：
   1. `GeminiToolCallingClient` 完整保留原始 `raw_model_content` 并原样回传，实测 **8/8 轮 `has_thought_signature=True` 全程零 HTTP 400**；
   2. 区分“AST 安全护栏拦截（`blocked_by_guard=True`，绝不放行）”与“PostgreSQL 执行语法错（脱敏报错回传模型，允许最多 2 次自修复）”，实测 Run A 第 2 步自动修正 SQL 成功返回数据；
   3. 三道硬熔断器（`agent_max_steps=4` / `agent_max_total_tokens=24000` / `agent_timeout_seconds=45s`）触顶后触发无工具平滑收敛（`_finalize_on_fuse`），Run A 触顶 `MAX_STEPS` 后平稳收口返回 HTTP 200，Run B 无拼写失误仅用 **2 步（`9,503 ms`）** 跑通 `sql_query + safe_calc×2 + doc_search` 三工具联动（引用 **3/3 通过**）。
@@ -83,19 +83,19 @@
 
 ## Case 6：Windows 原生 ES Module MIME 错判与 `[hidden]` 按钮样式覆盖（P2）
 
-- **复现来源**：[m3-frontend-receipt.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m3-frontend-receipt.md)
+- **复现来源**：[m3-frontend-receipt.md](reports/m3-frontend-receipt.md)
 - **现象**：
   1. Windows 注册表常将 `.js` 映射为 `text/plain`，FastAPI 默认 `FileResponse` 返回的 ES Module（`<script type="module">`）会被现代浏览器因严格 MIME 检查直接拒绝执行；
   2. 真实浏览器 `1440×900` 截图视觉巡检发现：空闲态下红色「中断」按钮 `#btn-stop-stream` 依然可见，原因是 `.btn { display: inline-flex; }` 的 CSS 优先级覆盖了 HTML 原生 `[hidden]` 属性的默认 `display: none`。
 - **工程根治**：
-  1. 在 [main.py](file:///C:/Users/l/doc-intel-workbench/app/main.py) 的 `/static/{asset_path:path}` 显式维护 `_static_mime_map`（`.js` → `application/javascript; charset=utf-8`），同步加 `ensure_path_within_dir` 拦截 5 类路径穿越；
-  2. 在 [styles.css](file:///C:/Users/l/doc-intel-workbench/frontend/css/styles.css) 顶部显式声明 `[hidden] { display: none !important; }`，重载浏览器复测确认 `isVisible() === false`，全流程控制台 `0` 报错、`0` 网络 404。
+  1. 在 [main.py](../app/main.py) 的 `/static/{asset_path:path}` 显式维护 `_static_mime_map`（`.js` → `application/javascript; charset=utf-8`），同步加 `ensure_path_within_dir` 拦截 5 类路径穿越；
+  2. 在 [styles.css](../frontend/css/styles.css) 顶部显式声明 `[hidden] { display: none !important; }`，重载浏览器复测确认 `isVisible() === false`，全流程控制台 `0` 报错、`0` 网络 404。
 
 ---
 
 ## Case 7：2C2G 部署下的内存 BM25 多 Worker 漂移与 Nginx SSE 响应缓冲（P1 架构决策）
 
-- **复现来源**：[docker-compose.yml](file:///C:/Users/l/doc-intel-workbench/docker-compose.yml)、[nginx.conf](file:///C:/Users/l/doc-intel-workbench/deploy/nginx.conf)、[deployment-2c2g.md](file:///C:/Users/l/doc-intel-workbench/docs/deployment-2c2g.md)
+- **复现来源**：[docker-compose.yml](../docker-compose.yml)、[nginx.conf](../deploy/nginx.conf)、[deployment-2c2g.md](deployment-2c2g.md)
 - **风险与根因**：
   1. 若按常规 Web 习惯启动 `uvicorn --workers 4`，不仅在 2 核 2G 机器上直接吃掉 `4×` 进程内存导致 OOM，还会因为当前 `BM25MemoryIndex` 驻留在应用进程内存中，导致某个 Worker 执行人工复核热同步或文档删除后，其余 3 个 Worker 仍残留过期词条造成幽灵召回；
   2. Nginx 默认开启 `proxy_buffering on`，会把 FastAPI `StreamingResponse(text/event-stream)` 吐出的分阶段 `stage`/`tool_call`/`delta` 事件攒满缓冲区后一次性吐出，前端流式进度条彻底失效。
@@ -107,13 +107,13 @@
 
 ## Case 8：M4 真实消融暴露的 Agent 预训练通识泄漏与多步 Token 熔断阈值偏紧（P1 评测驱动迭代）
 
-- **复现来源**：[m4-ablation-eval-report.md](file:///C:/Users/l/doc-intel-workbench/docs/reports/m4-ablation-eval-report.md)（40 题等比例分层真 API 消融对比）
+- **复现来源**：[m4-ablation-eval-report.md](reports/m4-ablation-eval-report.md)（40 题等比例分层真 API 消融对比）
 - **初轮真实消融暴露的问题**：
   1. 在 V4（Agent 模式）首轮真 API 消融中，面对完全库外问题 `L4-01`（Python `asyncio`）与 `L4-13`（半导体 EUV 光刻机），模型未调用任何工具即直接凭预训练通识作答，导致 V4 拒答率从 V3 的 `100.0%` 滑落至 `75.0%`；
   2. 面对需多步联动（`sql_query` + `doc_search` + `safe_calc`）的 L3 跨源题（`L3-08`、`L3-11`），旧默认熔断值 `AGENT_MAX_STEPS=4` / `AGENT_MAX_TOTAL_TOKENS=24000` 在完成精确计算（如 `0.411376`）后的最后一步总结前恰好触顶熔断，拉低了 L3 实测命中率。
 - **工程根治**：
-  1. 在 [agent_system_v1.txt](file:///C:/Users/l/doc-intel-workbench/configs/prompts/agent_system_v1.txt) 中增补**封闭域红线（条款 6）**与**文档细项直达 `doc_search` 指引（条款 2）**，严禁无工具依据动用外部百科作答，同时要求 SQL 与文档引用分句陈述；
-  2. 基于实测 Token 轨迹将 [config.py](file:///C:/Users/l/doc-intel-workbench/app/config.py) 与 [.env.example](file:///C:/Users/l/doc-intel-workbench/.env.example) 中的 `AGENT_MAX_STEPS` 调优为 `6`、`AGENT_MAX_TOTAL_TOKENS` 调优为 `40000`（单测熔断护栏继续通过显式小配额独立校验）。
+  1. 在 [agent_system_v1.txt](../configs/prompts/agent_system_v1.txt) 中增补**封闭域红线（条款 6）**与**文档细项直达 `doc_search` 指引（条款 2）**，严禁无工具依据动用外部百科作答，同时要求 SQL 与文档引用分句陈述；
+  2. 基于实测 Token 轨迹将 [config.py](../app/config.py) 与 [.env.example](../.env.example) 中的 `AGENT_MAX_STEPS` 调优为 `6`、`AGENT_MAX_TOTAL_TOKENS` 调优为 `40000`（单测熔断护栏继续通过显式小配额独立校验）。
 - **量化收益（断点续跑复测 V4）**：
   - V4 **L1–L3 总命中率**：`82.1% → 96.4%`（L1 `100.0%`、L2 `100.0%`、L3 `87.5%`，全面领先 V1 基线 `+21.4 pp`）；
   - V4 **库内误拒率**：`17.9% (V1) → 0.0% (V4)`；
