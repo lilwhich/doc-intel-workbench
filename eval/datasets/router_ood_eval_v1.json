@@ -1,0 +1,216 @@
+{
+  "version": "1.0",
+  "description": "v1.2 30 题自然口语化 OOD 路由对抗评测集（15 题 Slow Agent Path 口语化隐式聚合/比较/计算/跨源 + 15 题 Fast RAG Path 含易误触关键词的条款原文/单表直查/库外拒答干扰题）",
+  "questions": [
+    {
+      "id": "OOD-S01",
+      "expected_path": "slow",
+      "category": "implicit_diff_and_governance",
+      "question": "食品比电商多卖了多少，按公司规矩超这个数归谁管？",
+      "rationale": "隐式差值计算（多卖了多少）+ 跨源制度审批归属（按公司规矩超这个数归谁管）"
+    },
+    {
+      "id": "OOD-S02",
+      "expected_path": "slow",
+      "category": "colloquial_review_status",
+      "question": "去年签的几单里有没有还没审完的？",
+      "rationale": "口语化查询合同台账未完成复核/审批状态的单据"
+    },
+    {
+      "id": "OOD-S03",
+      "expected_path": "slow",
+      "category": "extremum_and_multiple",
+      "question": "哪份单子金额最大、比最小的那份高几倍？",
+      "rationale": "跨记录极值筛选（最大/最小单子）+ 倍数比值计算"
+    },
+    {
+      "id": "OOD-S04",
+      "expected_path": "slow",
+      "category": "colloquial_sum",
+      "question": "这几笔签下来的单子加起来一共多少钱？",
+      "rationale": "口语化多笔合同金额求和（加起来一共多少钱）"
+    },
+    {
+      "id": "OOD-S05",
+      "expected_path": "slow",
+      "category": "colloquial_threshold_count",
+      "question": "单笔百万以上的项目现在有几个？",
+      "rationale": "口语化金额阈值过滤 + 计数（百万以上有几个）"
+    },
+    {
+      "id": "OOD-S06",
+      "expected_path": "slow",
+      "category": "colloquial_share",
+      "question": "食品业务在公司总盘子里占几成？",
+      "rationale": "口语化分部收入占比计算（占几成）"
+    },
+    {
+      "id": "OOD-S07",
+      "expected_path": "slow",
+      "category": "colloquial_average",
+      "question": "目前手头这些项目每单均价大概在什么水平？",
+      "rationale": "口语化多单均值统计（每单均价）"
+    },
+    {
+      "id": "OOD-S08",
+      "expected_path": "slow",
+      "category": "colloquial_scenario_math",
+      "question": "三个人去上海出差住四晚，按公司标准报销上限能批下来多少钱？",
+      "rationale": "中文数字多人数多晚数差旅费用情景试算"
+    },
+    {
+      "id": "OOD-S09",
+      "expected_path": "slow",
+      "category": "colloquial_tax_calc",
+      "question": "把不含税价乘以税率，平望镇那个项目增值税大概要交多少？",
+      "rationale": "口语化四则运算（乘以税率）核验项目税额"
+    },
+    {
+      "id": "OOD-S10",
+      "expected_path": "slow",
+      "category": "colloquial_cross_source_approval",
+      "question": "按咱们最新的内部流程，星河科技那笔单子够得上让总裁亲自签字吗？",
+      "rationale": "跨源核验具体合同金额是否达到审批制度中的总裁终审门槛"
+    },
+    {
+      "id": "OOD-S11",
+      "expected_path": "slow",
+      "category": "colloquial_ranking",
+      "question": "把所有签约项目按花钱从多到少排个队看看",
+      "rationale": "口语化全量合同排序（从多到少排个队）"
+    },
+    {
+      "id": "OOD-S12",
+      "expected_path": "slow",
+      "category": "colloquial_ratio_formula",
+      "question": "用负债除以总资产，看看公司杠杆率大概在百分之多少？",
+      "rationale": "口语化财务比率除法计算（除以总资产）"
+    },
+    {
+      "id": "OOD-S13",
+      "expected_path": "slow",
+      "category": "colloquial_pending_filter",
+      "question": "有没有哪几家供应商的单子现在还卡在人工确认环节没放行？",
+      "rationale": "口语化筛选待人工复核的台账单据（卡在人工确认没放行）"
+    },
+    {
+      "id": "OOD-S14",
+      "expected_path": "slow",
+      "category": "colloquial_pairwise_diff",
+      "question": "智能仓储和云数据平台这两笔签约，谁贵一点、贵了多少万？",
+      "rationale": "两份合同跨文档金额对比与差额计算（谁贵、贵了多少万）"
+    },
+    {
+      "id": "OOD-S15",
+      "expected_path": "slow",
+      "category": "colloquial_yoy_change",
+      "question": "跟上一年比，今年公司整体营收是涨了还是跌了，具体变化了多少？",
+      "rationale": "口语化跨期比较与变化量计算（跟上一年比涨了还是跌了）"
+    },
+    {
+      "id": "OOD-F01",
+      "expected_path": "fast",
+      "category": "clause_quote_with_threshold_and_approval",
+      "question": "审批制度里关于超过 200 万的条款原文是怎么写的？",
+      "rationale": "含“审批/超过200万”干扰词，但明确只查制度条款原文"
+    },
+    {
+      "id": "OOD-F02",
+      "expected_path": "fast",
+      "category": "clause_quote_with_calc_word",
+      "question": "合同违约金的计算公式在文档第几条？",
+      "rationale": "含“计算”干扰词，但只问条款出处位置"
+    },
+    {
+      "id": "OOD-F03",
+      "expected_path": "fast",
+      "category": "policy_rule_with_review_and_approval_words",
+      "question": "管理办法中对复核状态和审批级别的划分原则具体怎么规定的？",
+      "rationale": "含“复核状态/审批级别”强词，但明确问制度原文的划分规定"
+    },
+    {
+      "id": "OOD-F04",
+      "expected_path": "fast",
+      "category": "single_table_cell_with_sum_word",
+      "question": "合并资产负债表里负债合计期末余额那一行写的是多少？",
+      "rationale": "含“合计”弱词，但仅直查单表已有行原文数值"
+    },
+    {
+      "id": "OOD-F05",
+      "expected_path": "fast",
+      "category": "clause_quote_with_ratio_word",
+      "question": "合同里关于逾期付款违约金的计算比例和封顶上限原文是怎么约定的？",
+      "rationale": "含“计算/比例”干扰词，实为单文档违约条款原文查证"
+    },
+    {
+      "id": "OOD-F06",
+      "expected_path": "fast",
+      "category": "single_doc_fact_with_top_word",
+      "question": "年报附注中披露的第一大客户叫什么名字？",
+      "rationale": "单文档附注直接事实检索，不涉及台账聚合"
+    },
+    {
+      "id": "OOD-F07",
+      "expected_path": "fast",
+      "category": "single_doc_policy_standard",
+      "question": "普通员工去北京出差，差旅办法规定的住宿费最高标准是多少钱一晚？",
+      "rationale": "单文档差旅标准直接查表，无多晚多人汇总计算"
+    },
+    {
+      "id": "OOD-F08",
+      "expected_path": "fast",
+      "category": "single_doc_reported_ratio",
+      "question": "年报管理层讨论原文中直接写明的研发投入占营业收入比例是多少？",
+      "rationale": "明确查年报原文直接写明的已披露指标，非跨表计算"
+    },
+    {
+      "id": "OOD-F09",
+      "expected_path": "fast",
+      "category": "policy_quote_with_ledger_and_pending_words",
+      "question": "制度原文里规定什么情况下合同台账状态会被标记为待复核？",
+      "rationale": "含“台账/待复核”干扰词，但明确问制度原文规定，应走 V3 快路径"
+    },
+    {
+      "id": "OOD-F10",
+      "expected_path": "fast",
+      "category": "clause_quote_payment_days",
+      "question": "合同正文里关于验收合格后多少个工作日内结算尾款的条款是怎么写的？",
+      "rationale": "单文档合同付款条款原文查证"
+    },
+    {
+      "id": "OOD-F11",
+      "expected_path": "fast",
+      "category": "offdomain_with_calc_word",
+      "question": "个人所得税专项附加扣除里的房贷利息怎么算的？",
+      "rationale": "完全库外常识题（含“怎么算”干扰），应走快路径享 Layer 1 零 LLM 短路"
+    },
+    {
+      "id": "OOD-F12",
+      "expected_path": "fast",
+      "category": "offdomain_with_ranking_word",
+      "question": "2024年全球芯片代工厂营收排名第一的是哪家公司？",
+      "rationale": "完全库外常识题（含“排名”干扰），应走快路径享 Layer 1 零 LLM 短路"
+    },
+    {
+      "id": "OOD-F13",
+      "expected_path": "fast",
+      "category": "in_corpus_trap_with_threshold",
+      "question": "公司差旅制度里有没有规定员工去纽约出差超过7天的补贴标准？",
+      "rationale": "库内陷阱拒答题（含“超过7天”干扰），应走 V3 快路径"
+    },
+    {
+      "id": "OOD-F14",
+      "expected_path": "fast",
+      "category": "single_doc_audit_fact",
+      "question": "这份年度审计报告是谁签字的，出具了什么类型的审计意见？",
+      "rationale": "单文档审计报告基础事实查证"
+    },
+    {
+      "id": "OOD-F15",
+      "expected_path": "fast",
+      "category": "single_doc_vat_clause",
+      "question": "采购合同里约定乙方开具的增值税专用发票税率是几个点？",
+      "rationale": "单文档税率条款口语化直查"
+    }
+  ]
+}

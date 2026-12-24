@@ -1,4 +1,4 @@
-# DocIntel Workbench — 企业文档解析、清洗复核与跨源智能问答工作台
+# DocIntel Workbench — 轻量级智能文档解析、清洗复核与跨源问答工作台
 
 [![CI](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -6,7 +6,7 @@
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-面向企业**合同、制度与财务报表**的端到端智能文档处理与问答工程工作台。系统围绕**双轨入库（非结构化检索 + 结构化台账）→ 三层确定性人工复核闭环（HITL）→ 受控跨源 Agent（只读 Text-to-SQL + 安全计算器 + 混合检索）**构建，全栈零黑盒编排框架（零 LangChain / LlamaIndex / LangGraph）、零本地重型模型加载、零前端构建脚手架，专为 **2 核 2G 云服务器**稳定部署优化。
+面向**中小团队与单机 2 核 2G 部署**的轻量级智能文档解析与跨源问答工作台（聚焦合同、制度与财务报表三类文档）。系统围绕**双轨入库（非结构化检索 + 结构化台账）→ 三层确定性人工复核闭环（HITL）→ 受控跨源 Agent（只读 Text-to-SQL + 安全计算器 + 混合检索）**构建，全栈零黑盒编排框架（零 LangChain / LlamaIndex / LangGraph）、零本地重型模型加载、零前端构建脚手架，可在低配单机云主机上稳定运行并保持全链路可观测。
 
 ---
 
@@ -117,15 +117,16 @@ flowchart LR
 - **库外负样本分布**：`min = 0.2248`、`median = 0.2532`、`p90 = 0.2990`、`max = 0.3110`（含 M2.5 半相关跨领域实测 `0.4821`）；
 - **标定默认拐点**：**`RAG_MIN_RERANK_SCORE = 0.55`** → L4 库外零 LLM 短路率 **`100.00% (15/15)`**，L1+L2 库内误杀率 **`0.00% (0/50)`**。
 
-### 3.4 v1.1 真实公开三类文档端到端实测（对比 CI 合成回归语料）
+### 3.4 真实公开文档端到端实测（三类公开 PDF + 141 页完整年报全链路压测）
 
-> **语料边界明确区分**：为回应“纯合成语料”局限，v1.1 在独立隔离环境使用 **3 份未经改造的真实公开中文 PDF（总计 27 页）** 走通全链路实测（详见 [v1.1-real-corpus-e2e.md](docs/reports/v1.1-real-corpus-e2e.md)）；而 `data/demo_corpus/` 下的 5 份轻量确定性 PDF 仅作为 CI 回归与一键部署的字节级可复现基准种子包。
+> **语料边界明确区分**：为回应“纯合成语料”与“仅测精华节选”局限，仓库在独立隔离环境中分别完成了 **3 份真实公开中文 PDF（27 页）** 联调实测（[v1.1-real-corpus-e2e.md](docs/reports/v1.1-real-corpus-e2e.md)）与 **141 页完整真实上市公司年报（943 切片）** 全链路端到端压测（[v1.2-full-141p-e2e-stress-report.md](docs/reports/v1.2-full-141p-e2e-stress-report.md)）；而 `data/demo_corpus/` 下的 5 份轻量确定性 PDF 仅作为 CI 回归与一键部署的字节级可复现基准种子包。
 
-| 真实公开文档 | 类别 / 页数 | 入库耗时 | 门控与 HITL 闭环 | `mode="auto"` 端到端实测结论 |
+| 真实公开文档 | 类别 / 页数 / 切片 | 入库与索引耗时 | 门控与 HITL 闭环 | `mode="auto"` 端到端实测结论 |
 | :--- | :---: | :---: | :--- | :--- |
-| 财政部《中央和国家机关差旅费管理办法》（财行〔2013〕531号，新疆大学计财处公开 PDF） | 制度 / **10 页** | `5,787 ms` | 直通索引（`9` 块） | Fast RAG 准确答出职级交通与 `80元/天` 市内交通费，引用 **`2/2`** 通过，定位 P3 表格 + P5 条款共 `33` 个 `bbox` |
-| 苏州市吴江区平望镇人民政府《平望镇数智中心项目》公开中标政府采购合同 PDF | 合同 / **6 页** | `3,343 ms` | 拦截 `2` 项（缺失固定到期日 + 付款条款锚定）→ 核销热同步 `2/2 TRUE` | 自动入账 `JSZC-320509-JZCG-C2025-0088001`（`840,000.00 CNY`、`6%`）；Fast RAG 引用 **`4/4`** 通过（`23` 个 `bbox`）；Slow Agent 2 步并行算税 `792,452.83×6%=47,547.17元` 核验一致 |
-| 上市公司《南方黑芝麻2024年年度报告》11 页精华样本 | 财报 / **11 页** | `12,129 ms` | 拦截 `1` 项（`1.14%` 分部抵销勾稽）→ 核销热同步 `1/1 TRUE` | Slow Agent 准确算出食品业营收占比 `72.76%` 并查证 `28,009,042.46元` 分部间抵销；库外题 `3,434 ms` **`0` Token** 短路拒答 |
+| 财政部《中央和国家机关差旅费管理办法》（财行〔2013〕531号，新疆大学计财处公开 PDF） | 制度 / **10 页** / `9` 块 | `5,787 ms` | 直通索引（`0` 复核项） | Fast RAG 准确答出职级交通与 `80元/天` 市内交通费，引用 **`2/2`** 通过，定位 P3 表格 + P5 条款共 `33` 个 `bbox` |
+| 苏州市吴江区平望镇人民政府《平望镇数智中心项目》公开中标政府采购合同 PDF | 合同 / **6 页** / `21` 块 | `3,343 ms` | 拦截 `2` 项（缺失固定到期日 + 付款条款锚定）→ 核销热同步 `2/2 TRUE` | 自动入账 `JSZC-320509-JZCG-C2025-0088001`（`840,000.00 CNY`、`6%`）；Fast RAG 引用 **`4/4`** 通过（`23` 个 `bbox`）；Slow Agent 2 步并行算税 `792,452.83×6%=47,547.17元` 核验一致 |
+| 上市公司《南方黑芝麻2024年年度报告》11 页精华样本 | 财报 / **11 页** / `41` 块 | `12,129 ms` | 拦截 `1` 项（`1.14%` 分部抵销勾稽）→ 核销热同步 `1/1 TRUE` | Slow Agent 准确算出食品业营收占比 `72.76%` 并查证 `28,009,042.46元` 分部间抵销；库外题 `3,434 ms` **`0` Token** 短路拒答 |
+| **《南方黑芝麻2024年年度报告全文.pdf》（v1.2 全量压测）** | 财报 / **141 页** / **`943` 块** | 解析+抽取 `26.6 s`（RSS `+40.9 MB`）<br/>95 批 `Semaphore(4)` 建索引 **`104.3 s`**（原串行 `411.4 s` 提速 `3.94×`） | 财务主表元级优先级精确落库 `2,464,511,024.69`（零 `24.69` 元取整丢失）；P127 分部周期触发 `2` 项 `TIER2` 核销热同步 `2/2 TRUE`；**PG=Chroma=BM25=943 三方一致** | 7 题高难度实测：跨百页定位（`S2`）与跨页长表（`S3`）引用 **`4/4` 通过**；Slow Agent（`S4`）2 步算出 `72.76%` 与抵销 `28,009,042.46元`；**暴露真实规模效应**：同主体企业语境库外题（`S5`–`S7`）Rerank Top-1 漂移至 `0.570–0.672` 穿透 `0.55`，但 **Layer 2 `3/3` 零幻觉兜底拒答**（纯库外题 `S8`/`S9` 为 `0.262–0.371` 仍零 Token 短路） |
 
 ### 3.5 M4 / v1.1 V1–V4.1 真实 API 消融对比（40 题 5 层等比例分层抽样）
 
@@ -142,7 +143,10 @@ flowchart LR
 
 > *注*：全表严格基于同一 `gemini-3.5-flash-lite` 模型栈对比（不混报异型号数据）。`V4.1` 在严格关键词+数值评测器下命中 `26/28`（`92.9%`），未命中的 `L2-23` / `L3-06` **全部财务金额与税额计算均 100% 准确**，仅缺合同编号字面回显，详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)。
 >
-> **V4.1 快慢双路分路径耗时与成本拆解（100 题全集路由准确率 `100%`，决策耗时 `< 50 μs`）**：
+> **V4.1 快慢双路分路径耗时、成本与 OOD 路由实测（决策耗时 `< 20 μs`，零额外 LLM 调用）**：
+> - **路由准确率双口径汇报**（避免库内过拟合误导，详见 [v1.2-router-ood-report.md](docs/reports/v1.2-router-ood-report.md)）：
+>   - **100 题库内分层基准集**：`rule-v1` `100.0%`（`100/100`） → `rule-v2` **`100.0%`（`100/100`）**；
+>   - **30 题自然口语化 OOD 对抗集**（刻意避开词表 + 注入条款干扰词）：`rule-v1` 基线暴露过拟合仅 **`40.0%`**（Slow 精确率 `0.0%`、召回率 `0.0%`） → `rule-v2` 泛化升级后升至 **`93.3%`（`28/30`）**（Slow 精确率 **`100.0%`（`13/13`）**、Slow 召回率 **`86.7%`（`13/15`）**，保留 2 例极端口语隐喻边界并输出 `borderline` 标记供可选轻量 LLM 二次确认）；
 > - **Fast Path（V3 RAG，占 80% 流量：L1 / L2 / L4 / L5）**：P50 **`7.4 s`** / P95 **`11.2 s`**，平均 Token **`1,768`**；其中 **L4 库外拒答** P50 **`4.0 s`**、**`0` Token**（`100%` 零 LLM 短路）；
 > - **Slow Path（Agent，占 20% 流量：L3 跨源台账/统计/计算）**：P50 **`15.5 s`** / P95 **`30.6 s`**，平均 Token `12,742`，L3 跨源命中率保持 **`87.5%`**；
 > - **整体对比纯 Agent（V4）**：引用核验通过率 **`60.0% → 86.1%`（`+26.1 pp`）**（V3 同步 **`69.2% → 89.7%`**）、L4 零 LLM 短路与 L4+L5 拒答双 **`100.0%`**、整体平均 Token **`-54.9%`**（`8,781 → 3,963`）、整体 P95 延迟 **`-27.9%`**（`26,018 ms → 18,764 ms`）。
@@ -152,7 +156,7 @@ flowchart LR
 - **对抗 SQL 注入拦截率**：`39 / 39`（**`100%`**，含多语句堆叠、数据修改 CTE、`pg_sleep` / `pg_read_file`、非白名单表与跨 Schema 访问，外加真实 PG16 `READ ONLY` 事务与 `statement_timeout` 实测）；
 - **对抗计算表达式拦截率**：`30 / 30`（**`100%`**，含 `__import__` / `__subclasses__` / `eval` / 除零 / `10**1000000` DoS / AST 超深）；
 - **前端安全与托管测试**：`0` 外部链接、`0` `eval`/`innerHTML` 漏洞、`5/5` 静态目录穿越拦截、真实浏览器 `1440×900` 与 `1280×800` 零控制台错误；
-- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`342 passed, 0 failed, 0 warnings`**（含 B1 反幻觉篡改与 Decimal 单位等价单测、B2 路由器与 `mode="auto"` 集成测试、B3 `DEMO_MODE` 单 IP 限流与 403 防删测试）。
+- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`356 passed, 0 failed, 0 warnings`**（含财务主表元级精度裁决正反单测、30 题口语化 OOD 路由门禁单测、B1 反幻觉篡改与 Decimal 单位等价单测、B2 `mode="auto"` 集成测试、B3 `DEMO_MODE` 单 IP 限流与 403 防删测试）。
 
 ---
 
@@ -209,10 +213,10 @@ doc-intel-workbench/
 ├── data/demo_corpus/        # 确定性生成的轻量演示 PDF 种子包（总计 ~17 KB）
 ├── deploy/                  # 2C2G Nginx SSE 防缓冲配置与一键 VPS 部署脚本（deploy-vps.sh）
 ├── docs/                    # 架构红线、各阶段规格、bad_cases.md、2C2G 部署手册与实测报告
-├── eval/                    # 100 题分层评测集、阈值标定与 V1-V4.1 消融门禁脚本
+├── eval/                    # 100 题分层评测集、30 题口语化 OOD 路由对抗集、阈值标定与 V1-V4.1 消融门禁脚本
 ├── frontend/                # 零构建纯原生 HTML/CSS/ES Module JS 工作台
 ├── scripts/                 # 演示语料幂等种子脚本、引用归因诊断脚本与退化扫描件脚本
-├── tests/                   # 342 项单元测试、安全护栏测试与真实 PG16+Chroma 集成测试
+├── tests/                   # 356 项单元测试、安全护栏测试与真实 PG16+Chroma 集成测试
 ├── Dockerfile               # 多阶段非 root 精简生产镜像
 └── docker-compose.yml       # 2C2G 内存限额编排（PG16 + 单 Worker App + Nginx）
 ```
@@ -223,11 +227,21 @@ doc-intel-workbench/
 - 百题分层与 V1–V4.1 消融实测报告：[docs/reports/m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)
 - v1.1 引用核验根因归因报告：[docs/reports/v1.1-citation-root-cause.md](docs/reports/v1.1-citation-root-cause.md)
 - v1.1 真实公开三类文档端到端实测报告：[docs/reports/v1.1-real-corpus-e2e.md](docs/reports/v1.1-real-corpus-e2e.md)
+- v1.2 141 页完整年报端到端压测报告：[docs/reports/v1.2-full-141p-e2e-stress-report.md](docs/reports/v1.2-full-141p-e2e-stress-report.md)
+- v1.2 路由器 30 题口语化 OOD 对抗评测报告：[docs/reports/v1.2-router-ood-report.md](docs/reports/v1.2-router-ood-report.md)
 
 ---
 
-## 6. 已知局限与后续演进方向
+## 6. 架构权衡与已知局限（Known Limitations & Production Roadmap）
 
-1. **进程内 BM25 单 Worker 边界**：当前采用单 Worker + 异步 I/O 适配 2C2G 轻量部署；若未来扩展至多副本水平扩容，可将词法索引平滑替换为 PostgreSQL `pg_trgm` / `pg_search` 或外部轻量搜索引擎以解除单进程约束。
-2. **慢路径 Agent 概括句与超长复杂多跳优化**：`mode="auto"` 已通过零 LLM 确定性路由将 80% 单文档与拒答流量压降至快路径（`L4` 100% 零 Token 短路）；对于极复杂的多步跨源计算题，后续可进一步探索结构化输出分段模板与动态工具预算。
-3. **扫描件高精度版面 OCR**：当前通过 `OCRProvider` 协议解耦了 Stub 与 Gemini 多模态 OCR，并预留了可选 `RapidOCR` 扩展槽位；面向超高页数纯扫描合同库时，可按页级异步任务队列引入批量并发限流与版面区域级 OCR 坐标映射。
+本项目刻意面向**单机 2 核 2G 轻量部署**做减法，不隐藏为低资源成本付出的架构权衡。以下诚实列出当前 5 项核心边界与对应的生产级演进路径：
+
+| 维度 | 当前轻量实现与架构边界 | 为何在单机 2C2G 下如此取舍 | 生产级多实例演进路径 |
+| :--- | :--- | :--- | :--- |
+| **1. 检索与多副本扩展** | `--workers 1` + 进程内 `BM25MemoryIndex` + 本地嵌入式 `ChromaDB` | 单进程常驻内存 `< 350 MB`，彻底避免多 Worker 间人工复核热同步状态漂移，零额外检索引擎运维成本 | 多副本水平扩容时，将词法检索迁移至 PostgreSQL `pg_trgm` / `zhparser`（或独立 OpenSearch/Meilisearch），向量库切换为独立向量服务或 `pgvector` |
+| **2. 后台解析与建索引队列** | FastAPI 进程内 `asyncio` 后台任务（`Semaphore` 限并发） | 零中间件依赖，单容器即可完成上传、解析、抽取与分批建索引 | 进程重启会丢失运行中的解析/索引任务；生产环境替换为 **Redis + ARQ / Celery** 持久化任务队列，支持断点续传、死信重试与独立 Worker 弹性扩缩 |
+| **3. 租户隔离与鉴权** | 单租户无鉴权（仅提供公网演示防刷 `DEMO_MODE` 单 IP 限流与 `DELETE` 403 保护） | 降低本地联调与作品演示门槛，专注文档解析、HITL 与跨源问答核心链路 | 接入 **JWT / OIDC + RBAC** 权限体系，为 PostgreSQL 全表（含 `query_traces`、`review_queue`）与向量元数据注入强制 `tenant_id` 隔离及 Row-Level Security |
+| **4. 结构化台账 Schema** | 固定**合同台账 + 财务指标台账**双表 Schema + 声明式 YAML 清洗规则 | 强类型 `CHECK` / `UNIQUE` 约束确保 SQL 聚合稳定性与 100% 脏数据拦截，避免宽 JSONB 查询失控 | 演进为**可配置动态 Schema 注册表**（按文档类别管理字段元数据、YAML 清洗规则与动态生成受控只读 SQL 视图白名单） |
+| **5. `tool_derived_numbers` 引用豁免边界** | 豁免当次 `safe_calc` / `sql_results` 真实返回值在带 `[C#]` 句中的误杀，同时严格拦截未经过工具的模型口算与数字篡改 | 解决跨源计算句被纯文档核验器大面积误杀的痛点（引用通过率 `60.0% → 86.1%`），并守住反幻觉底线 | 核验器保障“工具输出不被篡改”，但 **SQL 自身业务口径是否正确**（如漏加过滤条件）仍依赖只读护栏 + `sql_results` 透明展示供人工复核；后续可叠加语义口径断言与 SQL 模板校验 |
+
+> 补充说明：对于大规模单主体长文档库（如 943 切片完整年报），[v1.2 141 页压测报告](docs/reports/v1.2-full-141p-e2e-stress-report.md) 实测表明，同主体企业语境库外题的 `qwen3-rerank` Top-1 会上漂至 `0.570–0.672`（由 Layer 2 `100%` 兜底拒答），部署大型单主体知识库时可将 `RAG_MIN_RERANK_SCORE` 调高至 `0.70–0.75`；对于 30 题口语 OOD 中暴露的 2 例纯语用隐喻路由漏判，可通过已预留的 `router_llm_confirm_borderline` 开关对 `borderline=True` 灰区流量接入极小模型二次确认。

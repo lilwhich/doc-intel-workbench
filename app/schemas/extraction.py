@@ -79,6 +79,8 @@ class AnchoredFieldExtraction(BaseModel):
     evidence_quote: str = ""
     source_chunk_index: int
     source_chunk_valid: bool = True
+    source_chunk_type: str | None = None
+    source_section_title: str = ""
     source_chunk_content: str | None = None
     evidence_bbox: list[dict[str, Any]] = Field(default_factory=list)
     ocr_confidence: Decimal | None = None

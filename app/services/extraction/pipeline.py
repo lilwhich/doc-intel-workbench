@@ -28,6 +28,7 @@ from app.services.cleaning.engine import (
     load_mapping_ruleset,
 )
 from app.services.cleaning.gatekeeper import RecordGateResult, ReviewCandidate, ThreeTierGatekeeper
+from app.services.cleaning.precedence import resolve_financial_metric_precedence
 from app.services.extraction.extractor import StructuredExtractor
 from app.services.extraction.llm_client import GeminiLLMClient, StructuredLLMClient
 
@@ -362,17 +363,38 @@ class ExtractionPipeline:
                     )
                     total_reviews += 1
                 else:
-                    batch_raw_inputs = [
-                        [
-                            RawFieldInput(raw_key=f.raw_key, raw_value=f.raw_value)
-                            for f in b.fields
-                        ]
+                    # 1. 先逐条完成单记录清洗（不立即跑跨记录勾稽）
+                    raw_cleaning_results = [
+                        engine.clean_record(
+                            [
+                                RawFieldInput(raw_key=f.raw_key, raw_value=f.raw_value)
+                                for f in b.fields
+                            ]
+                        )
                         for b in bundles
                     ]
-                    cleaning_results = engine.clean_batch(batch_raw_inputs)
-                    seen_unique_keys: set[tuple[str, str, str]] = set()
+                    # 2. 按 (entity, period, metric_name) 执行确定性来源优先级裁决：
+                    #    正式财务主表精确元级数值严格优先于正文万元取整摘要（同时守住反幻觉底线）
+                    resolved_pairs, superseded = resolve_financial_metric_precedence(
+                        bundles=bundles,
+                        cleaning_results=raw_cleaning_results,
+                        engine=engine,
+                        chunks=chunks,
+                        default_entity=file_name,
+                    )
+                    if superseded:
+                        logger.info(
+                            "Document %s resolved %d lower-precision financial metric duplicate(s)",
+                            doc_id,
+                            len(superseded),
+                        )
+                    # 3. 仅在胜出的精确记录集上执行跨记录勾稽（如分部合计容差校验）
+                    engine.evaluate_batch_cross_rules(
+                        [cleaning_res for _bundle, cleaning_res in resolved_pairs]
+                    )
 
-                    for bundle, cleaning_res in zip(bundles, cleaning_results, strict=True):
+                    seen_unique_keys: set[tuple[str, str, str]] = set()
+                    for bundle, cleaning_res in resolved_pairs:
                         gate_res = gatekeeper.evaluate_record(
                             cleaning_result=cleaning_res,
                             anchored_fields=bundle.fields,

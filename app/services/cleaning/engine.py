@@ -341,8 +341,12 @@ class DeclarativeCleaningEngine:
     ) -> list[RecordCleaningResult]:
         """批量清洗多条记录，并执行跨记录的报表合计与分项容差勾稽。"""
         results = [self.clean_record(raw) for raw in records_inputs]
-        self._evaluate_batch_cross_rules(results)
+        self.evaluate_batch_cross_rules(results)
         return results
+
+    def evaluate_batch_cross_rules(self, results: list[RecordCleaningResult]) -> None:
+        """对已完成单记录清洗（及多源优先级裁决）的批次执行跨记录勾稽。"""
+        self._evaluate_batch_cross_rules(results)
 
     def _apply_report_unit_scaling(self, cleaned_fields: dict[str, CleanedFieldResult]) -> None:
         if self.ruleset.doc_category != "financial_report":

@@ -464,16 +464,23 @@ class IndexManager:
             if not work_items:
                 raise ConflictError("文档无任何可索引切片")
 
-            # 分批调用外部 Embedding API（若任何批次失败，保持文档 EXTRACTED，零脏向量污染）
-            all_vectors: list[list[float]] = []
+            # 分批有界并发调用外部 Embedding API（保序聚合；任意批失败则保持 EXTRACTED）
             batch_size = self._settings.embedding_batch_size
-            for start in range(0, len(work_items), batch_size):
-                batch_slice = work_items[start : start + batch_size]
-                batch_texts = [item["retrieval_text"] for item in batch_slice]
-                emb_res = await self._embedding_provider.embed_texts(batch_texts)
-                if len(emb_res.vectors) != len(batch_texts):
-                    raise RetrievalError("Embedding 返回向量条数与分批输入不一致")
-                all_vectors.extend(emb_res.vectors)
+            batches = [
+                [item["retrieval_text"] for item in work_items[start : start + batch_size]]
+                for start in range(0, len(work_items), batch_size)
+            ]
+            sem = asyncio.Semaphore(4)
+
+            async def _embed_one(batch_texts: list[str]) -> list[list[float]]:
+                async with sem:
+                    emb_res = await self._embedding_provider.embed_texts(batch_texts)
+                    if len(emb_res.vectors) != len(batch_texts):
+                        raise RetrievalError("Embedding 返回向量条数与分批输入不一致")
+                    return emb_res.vectors
+
+            batch_vectors = await asyncio.gather(*(_embed_one(b) for b in batches))
+            all_vectors: list[list[float]] = [vec for group in batch_vectors for vec in group]
 
             # 先清旧向量再 upsert 新向量（若 PG 落库失败则补偿清理 Chroma）
             collection = self._get_collection()

@@ -44,6 +44,22 @@ _CONTRACT_PRIORITY_KEYWORDS: tuple[str, ...] = (
     "签章",
 )
 
+_REPORT_CORE_CONSOLIDATED_KEYWORDS: tuple[str, ...] = (
+    "合并资产负债表",
+    "合并利润表",
+    "分部信息",
+    "报告分部",
+    "分部财务信息",
+)
+
+_REPORT_SECONDARY_STATEMENT_KEYWORDS: tuple[str, ...] = (
+    "合并现金流量表",
+    "母公司资产负债表",
+    "母公司利润表",
+    "主要会计数据",
+    "主要财务指标",
+)
+
 _REPORT_PRIORITY_KEYWORDS: tuple[str, ...] = (
     "营业收入",
     "营业总收入",
@@ -117,16 +133,47 @@ def select_chunks_for_extraction(
         for c in ordered:
             _add(c)
     else:
-        # 报表类优先保留 table 块与核心财务摘要块
+        # 报表类分层优先：优先核心财务主表/分部表及其紧邻短表头单位块（编制单位/单位：元）
+        by_idx = {c.chunk_index: c for c in ordered}
+
+        def _add_with_adjacent_unit_header(c: ChunkSourceRef) -> None:
+            prev = by_idx.get(c.chunk_index - 1)
+            if (
+                prev is not None
+                and prev.chunk_type != "table"
+                and prev.section_title == c.section_title
+                and len(prev.content) <= 450
+            ):
+                _add(prev)
+            _add(c)
+
+        def _matches_table_keywords(c: ChunkSourceRef, keywords: tuple[str, ...]) -> bool:
+            if c.chunk_type != "table":
+                return False
+            haystack = f"{c.section_title}\n{c.content[:300]}"
+            return any(kw in haystack for kw in keywords)
+
+        # Tier 1A: 合并资产负债表 / 合并利润表 / 报告分部表（最高优先级，防止被杂项附注挤出预算）
+        for c in ordered:
+            if _matches_table_keywords(c, _REPORT_CORE_CONSOLIDATED_KEYWORDS):
+                _add_with_adjacent_unit_header(c)
+        # Tier 1B: 合并现金流量表 / 母公司主表 / 主要会计数据表
+        for c in ordered:
+            if _matches_table_keywords(c, _REPORT_SECONDARY_STATEMENT_KEYWORDS):
+                _add_with_adjacent_unit_header(c)
+        # Tier 2: 其余含核心财务关键词的 table 块
         for c in ordered:
             if c.chunk_type == "table" and any(kw in c.content for kw in _REPORT_PRIORITY_KEYWORDS):
                 _add(c)
+        # Tier 3: 其余 table 块
         for c in ordered:
             if c.chunk_type == "table":
                 _add(c)
+        # Tier 4: 含财务关键词的正文块
         for c in ordered:
             if any(kw in c.content for kw in _REPORT_PRIORITY_KEYWORDS):
                 _add(c)
+        # Tier 5: 剩余块兜底
         for c in ordered:
             _add(c)
 
@@ -165,6 +212,8 @@ def _anchor_fields(
                     evidence_quote=item.evidence_quote,
                     source_chunk_index=item.source_chunk_index,
                     source_chunk_valid=True,
+                    source_chunk_type=chunk.chunk_type,
+                    source_section_title=chunk.section_title,
                     source_chunk_content=chunk.content,
                     evidence_bbox=list(chunk.bbox),
                     ocr_confidence=chunk.ocr_confidence,
