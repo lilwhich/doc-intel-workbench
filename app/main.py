@@ -165,7 +165,7 @@ def create_app(
         services = _build_services()
         _attach_state(app, services)
         idx_mgr: IndexManager = services["index_manager"]  # type: ignore[assignment]
-        await idx_mgr.startup_load_bm25()
+        app.state.last_reconciliation = await idx_mgr.reconcile_on_startup()
         yield
         await manager.dispose()
 

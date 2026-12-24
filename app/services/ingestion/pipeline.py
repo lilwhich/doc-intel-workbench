@@ -62,7 +62,12 @@ class IngestionPipeline:
                     self._settings.resolved_upload_dir,
                 )
                 parsed = await self._parse_by_type(safe_path, file_type)
-                chunk_drafts = chunk_document(parsed, file_name, settings=self._settings)
+                chunk_drafts = await asyncio.to_thread(
+                    chunk_document,
+                    parsed,
+                    file_name,
+                    settings=self._settings,
+                )
 
                 # 单一数据库事务内原子提交 document_chunks 写入与 documents.status -> PARSED
                 async with self._session_factory() as session, session.begin():

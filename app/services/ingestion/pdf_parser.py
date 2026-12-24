@@ -13,6 +13,7 @@ PDF 分级解析器：
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import math
 import re
@@ -361,15 +362,14 @@ def _validate_pdf_file(file_path: Path) -> None:
         raise DocumentParseError("文件头无效，不是合法的 PDF 文档")
 
 
-async def parse_pdf(
+def _parse_pdf_in_worker(
     file_path: Path,
     *,
-    ocr_provider: OCRProvider | None = None,
-    settings: Settings | None = None,
+    cfg: Settings,
+    provider: OCRProvider,
+    loop: asyncio.AbstractEventLoop,
 ) -> ParsedDocument:
-    """分级解析 PDF：逐页扫描判定、去底纹建表、防重复提取、页眉页码过滤与续表表头继承。"""
-    cfg = settings or get_settings()
-    provider = ocr_provider or StubOCRProvider()
+    """在独立工作线程内执行全部 PyMuPDF / pdfplumber 同步解析，绝不阻塞主事件循环。"""
     _validate_pdf_file(file_path)
 
     try:
@@ -417,7 +417,11 @@ async def parse_pdf(
                         prev_page_last_table_header = None
                         pix = fitz_page.get_pixmap(dpi=cfg.pdf_render_dpi)
                         png_bytes = pix.tobytes("png")
-                        ocr_results = await provider.recognize_page(png_bytes, page_num)
+                        ocr_future = asyncio.run_coroutine_threadsafe(
+                            provider.recognize_page(png_bytes, page_num),
+                            loop,
+                        )
+                        ocr_results = ocr_future.result()
                         for item in ocr_results:
                             text = item.text.strip()
                             if not text:
@@ -462,6 +466,25 @@ async def parse_pdf(
         )
     finally:
         fitz_doc.close()
+
+
+async def parse_pdf(
+    file_path: Path,
+    *,
+    ocr_provider: OCRProvider | None = None,
+    settings: Settings | None = None,
+) -> ParsedDocument:
+    """分级解析 PDF：整文档卸载至工作线程执行，逐页扫描判定、去底纹建表与续表表头继承。"""
+    cfg = settings or get_settings()
+    provider = ocr_provider or StubOCRProvider()
+    loop = asyncio.get_running_loop()
+    return await asyncio.to_thread(
+        _parse_pdf_in_worker,
+        file_path,
+        cfg=cfg,
+        provider=provider,
+        loop=loop,
+    )
 
 
 def _parse_electronic_page(

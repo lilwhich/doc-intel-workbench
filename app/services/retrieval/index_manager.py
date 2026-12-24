@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -24,7 +25,7 @@ from app.db.models import (
     DocumentChunk,
     FinancialMetricsLedger,
 )
-from app.errors import ConflictError, NotFoundError, RetrievalError
+from app.errors import AppError, ConflictError, NotFoundError, RetrievalError
 from app.schemas.chat import DocumentDeleteResponse, DocumentIndexResponse
 from app.services.ingestion.file_validator import ensure_path_within_dir
 from app.services.retrieval.clients import EmbeddingProvider, OpenAIEmbeddingClient
@@ -40,6 +41,8 @@ _STRUCTURED_CODE_RE = re.compile(
 _PURE_PUNCT_RE = re.compile(r"^[\s\W_]+$", re.UNICODE)
 _APPROVED_REVIEW_STATUSES = frozenset({"AUTO_APPROVED", "MANUALLY_APPROVED"})
 _INDEXABLE_DOC_STATUSES = frozenset({"EXTRACTED", "INDEXED"})
+_STUCK_INFLIGHT_STATUSES = ("PARSING", "EXTRACTING", "INDEXING")
+_CHROMA_DELETE_BATCH_SIZE = 500
 
 
 def build_retrieval_text(context_prefix: str, content: str) -> str:
@@ -99,56 +102,156 @@ class BM25ChunkRecord:
     tokens: list[str]
 
 
+@dataclass(frozen=True, slots=True)
+class _BM25Snapshot:
+    """不可变只读 BM25 快照，供并发读无锁访问并在写完成时原子切换引用。"""
+
+    records_by_chunk: dict[uuid.UUID, BM25ChunkRecord]
+    ordered_records: tuple[BM25ChunkRecord, ...]
+    bm25: BM25Okapi | None
+
+
+@dataclass(slots=True)
+class StartupReconciliationReport:
+    """启动一致性对账与崩溃自愈报告。"""
+
+    recovered_stuck_doc_ids: list[str] = field(default_factory=list)
+    removed_ghost_vectors: int = 0
+    removed_ghost_doc_ids: list[str] = field(default_factory=list)
+    pg_indexed_chunks: int = 0
+    chroma_count_after: int = 0
+    bm25_loaded_chunks: int = 0
+
+
+def _search_bm25_snapshot(
+    snapshot: _BM25Snapshot,
+    query: str,
+    *,
+    top_k: int,
+    doc_ids: set[uuid.UUID] | None = None,
+    doc_category: str | None = None,
+) -> list[tuple[BM25ChunkRecord, float]]:
+    if top_k <= 0 or not snapshot.ordered_records or snapshot.bm25 is None:
+        return []
+
+    query_tokens = tokenize_for_bm25(query)
+    if not query_tokens:
+        return []
+
+    scores = snapshot.bm25.get_scores(query_tokens)
+    query_token_set = set(query_tokens)
+    tiny_corpus = len(snapshot.ordered_records) <= 2
+
+    scored: list[tuple[BM25ChunkRecord, float]] = []
+    for rec, raw_score in zip(snapshot.ordered_records, scores, strict=True):
+        if doc_ids is not None and rec.doc_id not in doc_ids:
+            continue
+        if doc_category is not None and rec.doc_category != doc_category:
+            continue
+        score = float(raw_score)
+        # 极小语料（1~2 块）下 BM25Okapi IDF 可能退化为 0，仅在确有词面重合时给正分
+        if score <= 0.0 and tiny_corpus:
+            overlap = len(query_token_set.intersection(rec.tokens))
+            if overlap > 0:
+                score = overlap / max(1, len(query_token_set))
+        # 严格过滤 0 分无关块，不强行凑进融合池
+        if score > 0.0:
+            scored.append((rec, score))
+
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored[:top_k]
+
+
+def _build_bm25_records_from_raw(
+    raw_items: list[dict[str, Any]],
+) -> list[BM25ChunkRecord]:
+    """在工作线程中批量执行 jieba 分词并构造 BM25ChunkRecord 列表。"""
+    return [
+        BM25ChunkRecord(
+            chunk_id=item["chunk_id"],
+            doc_id=item["doc_id"],
+            file_name=item["file_name"],
+            doc_category=item["doc_category"],
+            chunk_type=item["chunk_type"],
+            page_num=int(item["page_num"]),
+            section_title=item["section_title"],
+            context_prefix=item["context_prefix"],
+            content=item["content"],
+            bbox=list(item["bbox"]),
+            tokens=tokenize_for_bm25(item["retrieval_text"]),
+        )
+        for item in raw_items
+    ]
+
+
 class BM25MemoryIndex:
-    """受 asyncio.Lock 保护的内存 BM25 词法索引，只存 INDEXED 文档切片。"""
+    """
+    Copy-on-Write（写时复制）无锁读内存 BM25 词法索引，只存 INDEXED 文档切片：
+    - 写路径（replace_all / upsert_doc_records / remove_doc）仅由 _write_lock 串行化，
+      在后台工作线程构造全新不可变 _BM25Snapshot 后，执行微秒级原子引用切换；
+    - 读路径（search / count / get_records_map）完全无锁读取只读快照，
+      并将分词与打分卸载至工作线程，写索引期间绝不阻塞并发检索。
+    """
 
     def __init__(self) -> None:
-        self._lock = asyncio.Lock()
-        self._records_by_chunk: dict[uuid.UUID, BM25ChunkRecord] = {}
-        self._ordered_records: list[BM25ChunkRecord] = []
-        self._bm25: BM25Okapi | None = None
+        self._write_lock = asyncio.Lock()
+        self._snapshot: _BM25Snapshot = _BM25Snapshot(
+            records_by_chunk={},
+            ordered_records=(),
+            bm25=None,
+        )
 
-    def _rebuild_unlocked(self) -> None:
-        self._ordered_records = list(self._records_by_chunk.values())
-        if not self._ordered_records:
-            self._bm25 = None
-            return
-        corpus = [rec.tokens for rec in self._ordered_records]
-        self._bm25 = BM25Okapi(corpus)
+    def _build_snapshot(
+        self, records_map: dict[uuid.UUID, BM25ChunkRecord]
+    ) -> _BM25Snapshot:
+        ordered = tuple(records_map.values())
+        if not ordered:
+            return _BM25Snapshot(
+                records_by_chunk=records_map,
+                ordered_records=(),
+                bm25=None,
+            )
+        corpus = [rec.tokens for rec in ordered]
+        return _BM25Snapshot(
+            records_by_chunk=records_map,
+            ordered_records=ordered,
+            bm25=BM25Okapi(corpus),
+        )
 
     async def replace_all(self, records: list[BM25ChunkRecord]) -> None:
-        async with self._lock:
-            self._records_by_chunk = {r.chunk_id: r for r in records}
-            self._rebuild_unlocked()
+        async with self._write_lock:
+            next_map = {r.chunk_id: r for r in records}
+            new_snapshot = await asyncio.to_thread(self._build_snapshot, next_map)
+            self._snapshot = new_snapshot
 
     async def upsert_doc_records(
         self, doc_id: uuid.UUID, records: list[BM25ChunkRecord]
     ) -> None:
-        async with self._lock:
-            self._records_by_chunk = {
-                cid: rec
-                for cid, rec in self._records_by_chunk.items()
-                if rec.doc_id != doc_id
+        async with self._write_lock:
+            current_map = self._snapshot.records_by_chunk
+            next_map = {
+                cid: rec for cid, rec in current_map.items() if rec.doc_id != doc_id
             }
             for rec in records:
-                self._records_by_chunk[rec.chunk_id] = rec
-            self._rebuild_unlocked()
+                next_map[rec.chunk_id] = rec
+            new_snapshot = await asyncio.to_thread(self._build_snapshot, next_map)
+            self._snapshot = new_snapshot
 
     async def remove_doc(self, doc_id: uuid.UUID) -> int:
-        async with self._lock:
-            before = len(self._records_by_chunk)
-            self._records_by_chunk = {
-                cid: rec
-                for cid, rec in self._records_by_chunk.items()
-                if rec.doc_id != doc_id
+        async with self._write_lock:
+            current_map = self._snapshot.records_by_chunk
+            next_map = {
+                cid: rec for cid, rec in current_map.items() if rec.doc_id != doc_id
             }
-            removed = before - len(self._records_by_chunk)
-            self._rebuild_unlocked()
+            removed = len(current_map) - len(next_map)
+            if removed == 0:
+                return 0
+            new_snapshot = await asyncio.to_thread(self._build_snapshot, next_map)
+            self._snapshot = new_snapshot
             return removed
 
     async def count(self) -> int:
-        async with self._lock:
-            return len(self._ordered_records)
+        return len(self._snapshot.ordered_records)
 
     async def get_records_map(
         self,
@@ -156,15 +259,17 @@ class BM25MemoryIndex:
         doc_ids: set[uuid.UUID] | None = None,
         doc_category: str | None = None,
     ) -> dict[uuid.UUID, BM25ChunkRecord]:
-        async with self._lock:
-            result: dict[uuid.UUID, BM25ChunkRecord] = {}
-            for cid, rec in self._records_by_chunk.items():
-                if doc_ids is not None and rec.doc_id not in doc_ids:
-                    continue
-                if doc_category is not None and rec.doc_category != doc_category:
-                    continue
-                result[cid] = rec
-            return result
+        snap = self._snapshot
+        if doc_ids is None and doc_category is None:
+            return dict(snap.records_by_chunk)
+        result: dict[uuid.UUID, BM25ChunkRecord] = {}
+        for cid, rec in snap.records_by_chunk.items():
+            if doc_ids is not None and rec.doc_id not in doc_ids:
+                continue
+            if doc_category is not None and rec.doc_category != doc_category:
+                continue
+            result[cid] = rec
+        return result
 
     async def search(
         self,
@@ -174,36 +279,17 @@ class BM25MemoryIndex:
         doc_ids: set[uuid.UUID] | None = None,
         doc_category: str | None = None,
     ) -> list[tuple[BM25ChunkRecord, float]]:
-        query_tokens = tokenize_for_bm25(query)
-        if not query_tokens or top_k <= 0:
+        snap = self._snapshot
+        if top_k <= 0 or not snap.ordered_records or snap.bm25 is None:
             return []
-
-        async with self._lock:
-            if not self._ordered_records or self._bm25 is None:
-                return []
-
-            scores = self._bm25.get_scores(query_tokens)
-            query_token_set = set(query_tokens)
-            tiny_corpus = len(self._ordered_records) <= 2
-
-            scored: list[tuple[BM25ChunkRecord, float]] = []
-            for rec, raw_score in zip(self._ordered_records, scores, strict=True):
-                if doc_ids is not None and rec.doc_id not in doc_ids:
-                    continue
-                if doc_category is not None and rec.doc_category != doc_category:
-                    continue
-                score = float(raw_score)
-                # 极小语料（1~2 块）下 BM25Okapi IDF 可能退化为 0，仅在确有词面重合时给正分
-                if score <= 0.0 and tiny_corpus:
-                    overlap = len(query_token_set.intersection(rec.tokens))
-                    if overlap > 0:
-                        score = overlap / max(1, len(query_token_set))
-                # 严格过滤 0 分无关块，不强行凑进融合池
-                if score > 0.0:
-                    scored.append((rec, score))
-
-            scored.sort(key=lambda item: item[1], reverse=True)
-            return scored[:top_k]
+        return await asyncio.to_thread(
+            _search_bm25_snapshot,
+            snap,
+            query,
+            top_k=top_k,
+            doc_ids=doc_ids,
+            doc_category=doc_category,
+        )
 
 
 def _fmt_val(value: Any) -> str:
@@ -226,8 +312,12 @@ def build_contract_summary_text(doc: Document, ledger: ContractLedger) -> str:
         ("合同名称", ledger.contract_name),
         ("甲方", ledger.party_a),
         ("乙方", ledger.party_b),
-        ("合同金额", f"{_fmt_val(ledger.contract_amount)} {ledger.currency or 'CNY'}".strip()
-         if ledger.contract_amount is not None else None),
+        (
+            "合同金额",
+            f"{_fmt_val(ledger.contract_amount)} {ledger.currency or 'CNY'}".strip()
+            if ledger.contract_amount is not None
+            else None,
+        ),
         ("增值税税率", _fmt_val(ledger.tax_rate) if ledger.tax_rate is not None else None),
         ("生效日期", _fmt_val(ledger.start_date) if ledger.start_date is not None else None),
         ("到期日期", _fmt_val(ledger.end_date) if ledger.end_date is not None else None),
@@ -258,10 +348,10 @@ def build_report_summary_text(
 
 class IndexManager:
     """
-    三方存储一致性与热同步管理器：
+    三方存储一致性、原子建索引与启动崩溃自愈管理器：
     - PostgreSQL document_chunks 为唯一事实源；
-    - ChromaDB 本地持久化向量库；
-    - BM25MemoryIndex（rank_bm25 + jieba）内存词法索引。
+    - ChromaDB 本地持久化向量库（全部同步调用卸载至工作线程）；
+    - BM25MemoryIndex（Copy-on-Write 无锁读内存词法索引）。
     """
 
     def __init__(
@@ -279,6 +369,7 @@ class IndexManager:
         self._bm25 = BM25MemoryIndex()
         self._chroma_client: Any = None
         self._chroma_collection: Any = None
+        self._chroma_init_lock = threading.Lock()
         self._index_lock = asyncio.Lock()
 
     @property
@@ -286,19 +377,34 @@ class IndexManager:
         return self._bm25
 
     def _get_collection(self):
+        """线程安全的 ChromaDB 惰性初始化，仅在工作线程（asyncio.to_thread）内调用。"""
         if self._chroma_collection is None:
-            persist_dir = self._settings.resolved_chroma_dir
-            persist_dir.mkdir(parents=True, exist_ok=True)
-            self._chroma_client = chromadb.PersistentClient(path=str(persist_dir))
-            self._chroma_collection = self._chroma_client.get_or_create_collection(
-                name=self._settings.chroma_collection_name,
-                metadata={"hnsw:space": "cosine"},
-            )
+            with self._chroma_init_lock:
+                if self._chroma_collection is None:
+                    persist_dir = self._settings.resolved_chroma_dir
+                    persist_dir.mkdir(parents=True, exist_ok=True)
+                    self._chroma_client = chromadb.PersistentClient(path=str(persist_dir))
+                    self._chroma_collection = self._chroma_client.get_or_create_collection(
+                        name=self._settings.chroma_collection_name,
+                        metadata={"hnsw:space": "cosine"},
+                    )
         return self._chroma_collection
 
     async def chroma_count(self) -> int:
-        collection = self._get_collection()
-        return int(await asyncio.to_thread(collection.count))
+        def _count() -> int:
+            return int(self._get_collection().count())
+
+        return await asyncio.to_thread(_count)
+
+    async def _cleanup_chroma_doc_safe(self, doc_id: uuid.UUID) -> None:
+        def _delete_doc() -> None:
+            collection = self._get_collection()
+            collection.delete(where={"doc_id": str(doc_id)})
+
+        try:
+            await asyncio.to_thread(_delete_doc)
+        except Exception:
+            logger.warning("Failed to cleanup Chroma vectors for doc %s", doc_id)
 
     async def query_chroma(
         self,
@@ -308,9 +414,7 @@ class IndexManager:
         doc_ids: set[uuid.UUID] | None = None,
         doc_category: str | None = None,
     ) -> list[tuple[uuid.UUID, float]]:
-        collection = self._get_collection()
-        total_in_chroma = int(await asyncio.to_thread(collection.count))
-        if total_in_chroma == 0 or top_k <= 0:
+        if top_k <= 0:
             return []
 
         where_conditions: list[dict[str, Any]] = []
@@ -331,9 +435,12 @@ class IndexManager:
         elif len(where_conditions) > 1:
             where_filter = {"$and": where_conditions}
 
-        n_results = min(top_k, total_in_chroma)
-
-        def _run_query() -> dict[str, Any]:
+        def _run_query() -> dict[str, Any] | None:
+            collection = self._get_collection()
+            total_in_chroma = int(collection.count())
+            if total_in_chroma == 0:
+                return None
+            n_results = min(top_k, total_in_chroma)
             kwargs: dict[str, Any] = {
                 "query_embeddings": [query_vector],
                 "n_results": n_results,
@@ -344,6 +451,8 @@ class IndexManager:
             return collection.query(**kwargs)
 
         raw = await asyncio.to_thread(_run_query)
+        if not raw:
+            return []
         ids_outer = raw.get("ids") or [[]]
         dists_outer = raw.get("distances") or [[]]
         ids = ids_outer[0] if ids_outer else []
@@ -361,7 +470,7 @@ class IndexManager:
         return hits
 
     async def startup_load_bm25(self) -> int:
-        """启动时从 PostgreSQL 加载全部 status='INDEXED' 文档切片构建内存 BM25。"""
+        """启动时从 PG 加载全部 INDEXED 文档切片，在工作线程分词并原子构建 BM25。"""
         async with self._session_factory() as session:
             stmt = (
                 select(DocumentChunk, Document.file_name, Document.doc_category)
@@ -371,34 +480,168 @@ class IndexManager:
             )
             rows = (await session.execute(stmt)).all()
 
-        records = [
-            BM25ChunkRecord(
-                chunk_id=chunk.id,
-                doc_id=chunk.doc_id,
-                file_name=file_name,
-                doc_category=doc_category,
-                chunk_type=chunk.chunk_type,
-                page_num=chunk.page_num,
-                section_title=chunk.section_title,
-                context_prefix=chunk.context_prefix,
-                content=chunk.content,
-                bbox=list(chunk.bbox or []),
-                tokens=tokenize_for_bm25(build_retrieval_text(chunk.context_prefix, chunk.content)),
-            )
+        raw_items = [
+            {
+                "chunk_id": chunk.id,
+                "doc_id": chunk.doc_id,
+                "file_name": file_name,
+                "doc_category": doc_category,
+                "chunk_type": chunk.chunk_type,
+                "page_num": chunk.page_num,
+                "section_title": chunk.section_title,
+                "context_prefix": chunk.context_prefix,
+                "content": chunk.content,
+                "bbox": list(chunk.bbox or []),
+                "retrieval_text": build_retrieval_text(chunk.context_prefix, chunk.content),
+            }
             for chunk, file_name, doc_category in rows
         ]
+        records = await asyncio.to_thread(_build_bm25_records_from_raw, raw_items)
         await self._bm25.replace_all(records)
         return len(records)
+
+    async def reconcile_on_startup(self) -> StartupReconciliationReport:
+        """
+        服务启动一致性对账与崩溃自愈：
+        1. 将进程异常中断遗留在 PARSING/EXTRACTING/INDEXING 的文档标为 FAILED（支持 /retry）；
+        2. 清理 ChromaDB 中所有不属于 PG status='INDEXED' 文档有效切片的“幽灵向量”；
+        3. 从 PG INDEXED 切片原子重建 BM25MemoryIndex，确保 PG == ChromaDB == BM25 严格一致。
+        """
+        async with self._index_lock:
+            recovered_ids: list[str] = []
+            async with self._session_factory() as session, session.begin():
+                stuck_rows = (
+                    await session.execute(
+                        select(Document.id, Document.status).where(
+                            Document.status.in_(_STUCK_INFLIGHT_STATUSES)
+                        )
+                    )
+                ).all()
+                for stuck_id, old_status in stuck_rows:
+                    recovered_ids.append(str(stuck_id))
+                    await session.execute(
+                        update(Document)
+                        .where(Document.id == stuck_id)
+                        .values(
+                            status="FAILED",
+                            error_message=(
+                                f"检测到上次进程异常中断（停留在 {old_status} 状态），"
+                                "已自动标记为 FAILED，请使用 /retry 重试"
+                            ),
+                            updated_at=func.now(),
+                        )
+                    )
+                if stuck_rows:
+                    stuck_uuid_list = [sid for sid, _ in stuck_rows]
+                    await session.execute(
+                        update(DocumentChunk)
+                        .where(DocumentChunk.doc_id.in_(stuck_uuid_list))
+                        .values(chroma_id=None)
+                    )
+
+            async with self._session_factory() as session:
+                indexed_doc_rows = (
+                    await session.execute(
+                        select(Document.id).where(Document.status == "INDEXED")
+                    )
+                ).scalars().all()
+                indexed_chunk_rows = (
+                    await session.execute(
+                        select(DocumentChunk.id)
+                        .join(Document, DocumentChunk.doc_id == Document.id)
+                        .where(Document.status == "INDEXED")
+                    )
+                ).scalars().all()
+
+            indexed_doc_ids = {str(did) for did in indexed_doc_rows}
+            indexed_chunk_ids = {str(cid) for cid in indexed_chunk_rows}
+
+            def _purge_ghost_vectors() -> tuple[int, list[str], int]:
+                collection = self._get_collection()
+                total_before = int(collection.count())
+                if total_before == 0:
+                    return 0, [], 0
+
+                stored = collection.get(include=["metadatas"])
+                stored_ids = stored.get("ids") or []
+                stored_metas = stored.get("metadatas") or []
+
+                ghost_ids: list[str] = []
+                ghost_doc_ids: set[str] = set()
+                for idx, raw_id in enumerate(stored_ids):
+                    vid = str(raw_id)
+                    meta = stored_metas[idx] if idx < len(stored_metas) else None
+                    meta_doc_id = (
+                        str(meta.get("doc_id"))
+                        if isinstance(meta, dict) and meta.get("doc_id") is not None
+                        else None
+                    )
+                    is_ghost = (vid not in indexed_chunk_ids) or (
+                        meta_doc_id is not None and meta_doc_id not in indexed_doc_ids
+                    )
+                    if is_ghost:
+                        ghost_ids.append(vid)
+                        if meta_doc_id:
+                            ghost_doc_ids.add(meta_doc_id)
+
+                for start in range(0, len(ghost_ids), _CHROMA_DELETE_BATCH_SIZE):
+                    collection.delete(ids=ghost_ids[start : start + _CHROMA_DELETE_BATCH_SIZE])
+
+                return len(ghost_ids), sorted(ghost_doc_ids), int(collection.count())
+
+            removed_ghosts, ghost_doc_ids, chroma_after = await asyncio.to_thread(
+                _purge_ghost_vectors
+            )
+            bm25_loaded = await self.startup_load_bm25()
+
+            report = StartupReconciliationReport(
+                recovered_stuck_doc_ids=recovered_ids,
+                removed_ghost_vectors=removed_ghosts,
+                removed_ghost_doc_ids=ghost_doc_ids,
+                pg_indexed_chunks=len(indexed_chunk_ids),
+                chroma_count_after=chroma_after,
+                bm25_loaded_chunks=bm25_loaded,
+            )
+            if recovered_ids or removed_ghosts:
+                logger.warning(
+                    "Startup reconciliation repaired %d stuck doc(s) and purged %d ghost vector(s) "
+                    "(pg=%d, chroma=%d, bm25=%d)",
+                    len(recovered_ids),
+                    removed_ghosts,
+                    report.pg_indexed_chunks,
+                    report.chroma_count_after,
+                    report.bm25_loaded_chunks,
+                )
+            else:
+                logger.info(
+                    "Startup reconciliation clean (pg=%d, chroma=%d, bm25=%d)",
+                    report.pg_indexed_chunks,
+                    report.chroma_count_after,
+                    report.bm25_loaded_chunks,
+                )
+            return report
+
+    @staticmethod
+    def _sanitize_index_error(exc: Exception) -> str:
+        if isinstance(exc, AppError):
+            return exc.message
+        raw = str(exc).strip()
+        return raw[:300] if raw else exc.__class__.__name__
 
     async def index_document(
         self,
         doc_id: uuid.UUID,
         *,
         mark_audit_ids: list[int] | None = None,
+        failure_status: str = "FAILED",
     ) -> DocumentIndexResponse:
         """
-        将 EXTRACTED / INDEXED 文档原子写入 Chroma + BM25 并推进 status='INDEXED'。
-        NEEDS_REVIEW / FAILED / PARSING 等状态严禁进入检索池（抛 409 ConflictError）。
+        原子建索引管线：
+        1. 标记 PG documents.status = 'INDEXING'；
+        2. 有界并发拉取该文档全部批次 Embedding 并暂存在内存中（全部成功前绝不写 Chroma/BM25）；
+        3. 全部成功后顺序执行：写 ChromaDB -> CoW 原子切换 BM25 -> PG 单事务提交 status='INDEXED'；
+        4. 任一阶段异常（429/超时/写库失败）：立即清理 Chroma 残余向量与 BM25 词条，
+           清空 chroma_id 并将 PG 状态置为 failure_status（默认 FAILED，支持 /retry 恢复）。
         """
         async with self._index_lock:
             async with self._session_factory() as session:
@@ -425,7 +668,7 @@ class IndexManager:
 
                 summary_text = await self._build_approved_summary_text(session, doc)
 
-            # 准备待向量化的全量切片清单（Embedding 全成功后再落库）
+            # 准备待向量化的全量切片清单
             max_idx = max((c.chunk_index for c in base_chunks), default=-1)
             summary_chunk_id = uuid.uuid4()
             summary_prefix = f"[文件: {doc.file_name} | 章节: 结构化台账摘要 | 页码: P1]"
@@ -433,6 +676,9 @@ class IndexManager:
             work_items: list[dict[str, Any]] = [
                 {
                     "chunk_id": c.id,
+                    "doc_id": doc_id,
+                    "file_name": doc.file_name,
+                    "doc_category": doc.doc_category,
                     "is_summary": False,
                     "chunk_index": c.chunk_index,
                     "section_title": c.section_title,
@@ -449,6 +695,9 @@ class IndexManager:
                 work_items.append(
                     {
                         "chunk_id": summary_chunk_id,
+                        "doc_id": doc_id,
+                        "file_name": doc.file_name,
+                        "doc_category": doc.doc_category,
                         "is_summary": True,
                         "chunk_index": max_idx + 1,
                         "section_title": "结构化台账摘要",
@@ -464,61 +713,72 @@ class IndexManager:
             if not work_items:
                 raise ConflictError("文档无任何可索引切片")
 
-            # 分批有界并发调用外部 Embedding API（保序聚合；任意批失败则保持 EXTRACTED）
-            batch_size = self._settings.embedding_batch_size
-            batches = [
-                [item["retrieval_text"] for item in work_items[start : start + batch_size]]
-                for start in range(0, len(work_items), batch_size)
-            ]
-            sem = asyncio.Semaphore(4)
-
-            async def _embed_one(batch_texts: list[str]) -> list[list[float]]:
-                async with sem:
-                    emb_res = await self._embedding_provider.embed_texts(batch_texts)
-                    if len(emb_res.vectors) != len(batch_texts):
-                        raise RetrievalError("Embedding 返回向量条数与分批输入不一致")
-                    return emb_res.vectors
-
-            batch_vectors = await asyncio.gather(*(_embed_one(b) for b in batches))
-            all_vectors: list[list[float]] = [vec for group in batch_vectors for vec in group]
-
-            # 先清旧向量再 upsert 新向量（若 PG 落库失败则补偿清理 Chroma）
-            collection = self._get_collection()
-            chroma_ids = [str(item["chunk_id"]) for item in work_items]
-            chroma_docs = [item["retrieval_text"] for item in work_items]
-            chroma_metas = [
-                {
-                    "doc_id": str(doc_id),
-                    "chunk_id": str(item["chunk_id"]),
-                    "doc_category": doc.doc_category,
-                    "chunk_type": item["chunk_type"],
-                    "page_num": int(item["page_num"]),
-                }
-                for item in work_items
-            ]
-
-            def _sync_chroma() -> None:
-                collection.delete(where={"doc_id": str(doc_id)})
-                collection.upsert(
-                    ids=chroma_ids,
-                    embeddings=all_vectors,
-                    documents=chroma_docs,
-                    metadatas=chroma_metas,
+            # 1. 进入 INDEXING 中间态（若后续进程 OOM/强杀，重启对账可自动识别并恢复）
+            async with self._session_factory() as session, session.begin():
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == doc_id)
+                    .values(status="INDEXING", error_message=None, updated_at=func.now())
                 )
 
             try:
-                await asyncio.to_thread(_sync_chroma)
-            except Exception as exc:
-                # 清理可能半残的向量
-                try:
-                    await asyncio.to_thread(collection.delete, where={"doc_id": str(doc_id)})
-                except Exception:
-                    logger.warning("Failed to cleanup partial Chroma vectors for doc %s", doc_id)
-                raise RetrievalError(f"Chroma 向量写入失败：{exc}") from exc
+                # 2. 分批有界并发调用外部 Embedding API（全部暂存在内存，全成功后才落盘）
+                batch_size = self._settings.embedding_batch_size
+                batches = [
+                    [item["retrieval_text"] for item in work_items[start : start + batch_size]]
+                    for start in range(0, len(work_items), batch_size)
+                ]
+                sem = asyncio.Semaphore(4)
 
-            # 单事务更新 PG（替换摘要、回填 chroma_id、置 INDEXED、置 vector_synced=TRUE）
-            synced_audits = 0
-            try:
+                async def _embed_one(batch_texts: list[str]) -> list[list[float]]:
+                    async with sem:
+                        emb_res = await self._embedding_provider.embed_texts(batch_texts)
+                        if len(emb_res.vectors) != len(batch_texts):
+                            raise RetrievalError("Embedding 返回向量条数与分批输入不一致")
+                        return emb_res.vectors
+
+                batch_vectors = await asyncio.gather(*(_embed_one(b) for b in batches))
+                all_vectors: list[list[float]] = [
+                    vec for group in batch_vectors for vec in group
+                ]
+
+                # 3. 后台线程批量分词准备 BM25 记录（不阻塞事件循环）
+                bm25_records = await asyncio.to_thread(_build_bm25_records_from_raw, work_items)
+
+                # 4. 全部批次成功后一次性写入 ChromaDB
+                chroma_ids = [str(item["chunk_id"]) for item in work_items]
+                chroma_docs = [item["retrieval_text"] for item in work_items]
+                chroma_metas = [
+                    {
+                        "doc_id": str(doc_id),
+                        "chunk_id": str(item["chunk_id"]),
+                        "doc_category": doc.doc_category,
+                        "chunk_type": item["chunk_type"],
+                        "page_num": int(item["page_num"]),
+                    }
+                    for item in work_items
+                ]
+
+                def _sync_chroma() -> None:
+                    collection = self._get_collection()
+                    collection.delete(where={"doc_id": str(doc_id)})
+                    collection.upsert(
+                        ids=chroma_ids,
+                        embeddings=all_vectors,
+                        documents=chroma_docs,
+                        metadatas=chroma_metas,
+                    )
+
+                try:
+                    await asyncio.to_thread(_sync_chroma)
+                except Exception as exc:
+                    raise RetrievalError(f"Chroma 向量写入失败：{exc}") from exc
+
+                # 5. Copy-on-Write 原子切换内存 BM25 快照
+                await self._bm25.upsert_doc_records(doc_id, bm25_records)
+
+                # 6. 最后单事务提交 PG（替换摘要、回填 chroma_id、置 INDEXED 与 vector_synced）
+                synced_audits = 0
                 async with self._session_factory() as session, session.begin():
                     await session.execute(
                         delete(DocumentChunk).where(
@@ -567,48 +827,58 @@ class IndexManager:
                         update(AuditLog).where(*audit_filter).values(vector_synced=True)
                     )
                     synced_audits = int(audit_upd.rowcount or 0)
-            except Exception:
-                try:
-                    await asyncio.to_thread(collection.delete, where={"doc_id": str(doc_id)})
-                except Exception:
-                    logger.warning("Rollback Chroma cleanup failed for doc %s", doc_id)
-                raise
 
-            # 刷新内存 BM25 索引
-            bm25_records = [
-                BM25ChunkRecord(
-                    chunk_id=item["chunk_id"],
+                return DocumentIndexResponse(
                     doc_id=doc_id,
-                    file_name=doc.file_name,
-                    doc_category=doc.doc_category,
-                    chunk_type=item["chunk_type"],
-                    page_num=int(item["page_num"]),
-                    section_title=item["section_title"],
-                    context_prefix=item["context_prefix"],
-                    content=item["content"],
-                    bbox=item["bbox"],
-                    tokens=tokenize_for_bm25(item["retrieval_text"]),
+                    status="INDEXED",
+                    indexed_chunks=len(work_items),
+                    has_structured_summary=bool(summary_text),
+                    vector_synced_audits=synced_audits,
                 )
-                for item in work_items
-            ]
-            await self._bm25.upsert_doc_records(doc_id, bm25_records)
-
-            return DocumentIndexResponse(
-                doc_id=doc_id,
-                status="INDEXED",
-                indexed_chunks=len(work_items),
-                has_structured_summary=bool(summary_text),
-                vector_synced_audits=synced_audits,
-            )
+            except Exception as exc:
+                # 半失败原子回滚：清除 Chroma 残余向量与 BM25 词条，置可重试失败态并记录原因
+                await self._cleanup_chroma_doc_safe(doc_id)
+                await self._bm25.remove_doc(doc_id)
+                err_msg = f"向量建索引失败：{self._sanitize_index_error(exc)}"[:500]
+                try:
+                    async with self._session_factory() as session, session.begin():
+                        await session.execute(
+                            delete(DocumentChunk).where(
+                                DocumentChunk.doc_id == doc_id,
+                                DocumentChunk.chunk_type == "structured_summary",
+                            )
+                        )
+                        await session.execute(
+                            update(DocumentChunk)
+                            .where(DocumentChunk.doc_id == doc_id)
+                            .values(chroma_id=None)
+                        )
+                        await session.execute(
+                            update(Document)
+                            .where(Document.id == doc_id)
+                            .values(
+                                status=failure_status,
+                                error_message=err_msg,
+                                updated_at=func.now(),
+                            )
+                        )
+                except Exception:
+                    logger.exception("Failed to record indexing failure state for doc %s", doc_id)
+                raise
 
     async def sync_after_review(self, doc_id: uuid.UUID, audit_id: int) -> None:
         """
         接入 02 预留的 post_review_sync_hook：
         - 成功后重建 structured_summary 并热同步三方存储，置 audit_logs.vector_synced=TRUE；
-        - 若外部 Embedding API 故障，不回滚已提交的人工复核台账，保留 vector_synced=FALSE 以便补偿。
+        - 若外部 Embedding API 故障，不回滚已提交的人工复核台账，清理残余向量并保留 EXTRACTED
+          与 vector_synced=FALSE 以便手动 /index 补偿。
         """
         try:
-            await self.index_document(doc_id, mark_audit_ids=[audit_id])
+            await self.index_document(
+                doc_id,
+                mark_audit_ids=[audit_id],
+                failure_status="EXTRACTED",
+            )
         except Exception as exc:
             logger.warning(
                 "Hot-sync after review failed for doc=%s audit_id=%s (ledger kept committed): %s",
@@ -620,13 +890,13 @@ class IndexManager:
     async def auto_index_after_extract(self, doc_id: uuid.UUID) -> None:
         """
         文档由抽取推进至 EXTRACTED 后的自动建索引钩子：
-        若 Embedding API 失败，绝不标为 INDEXED，保留 EXTRACTED 状态以便后续手动重建。
+        若 Embedding API 失败，自动清理残余向量并置为 FAILED（可经 /retry 恢复）。
         """
         try:
             await self.index_document(doc_id)
         except Exception as exc:
             logger.warning(
-                "Auto-index after extraction failed for doc=%s (keeping EXTRACTED): %s",
+                "Auto-index after extraction failed for doc=%s (marked FAILED): %s",
                 doc_id,
                 exc,
             )
@@ -651,11 +921,13 @@ class IndexManager:
                     ).scalar_one()
                 )
 
-            # 1. 删除 Chroma 向量
-            collection = self._get_collection()
-            await asyncio.to_thread(collection.delete, where={"doc_id": str(doc_id)})
+            # 1. 删除 Chroma 向量（卸载至工作线程）
+            def _delete_chroma() -> None:
+                self._get_collection().delete(where={"doc_id": str(doc_id)})
 
-            # 2. 移除 BM25 词条
+            await asyncio.to_thread(_delete_chroma)
+
+            # 2. 移除 BM25 词条（CoW 原子切换）
             await self._bm25.remove_doc(doc_id)
 
             # 3. 删除 PostgreSQL 主记录（级联删 chunks / ledger / lineage / review / audit）
@@ -669,7 +941,7 @@ class IndexManager:
                     self._settings.resolved_upload_dir,
                 )
                 if safe_path.exists():
-                    safe_path.unlink(missing_ok=True)
+                    await asyncio.to_thread(safe_path.unlink, missing_ok=True)
             except Exception:
                 logger.warning("Could not unlink local file for deleted doc %s", doc_id)
 

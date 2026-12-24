@@ -31,10 +31,11 @@ def _valid_hash(seed: str) -> str:
 @pytest.mark.asyncio
 async def test_migration_is_idempotent_and_creates_all_8_tables(pg_test_db_url: str) -> None:
     settings = get_settings()
-    # 重复执行迁移必须幂等成功（001 + 002）
+    # 重复执行迁移必须幂等成功（001 + 002 + 003）
     applied = await apply_migrations(pg_test_db_url, settings.migrations_dir)
     assert "001_init.sql" in applied
     assert "002_add_extracted_status.sql" in applied
+    assert "003_add_indexing_status.sql" in applied
 
     status = await check_schema(pg_test_db_url)
     assert status["ok"] is True

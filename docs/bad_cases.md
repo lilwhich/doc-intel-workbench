@@ -170,3 +170,20 @@
   2. 在 [index_manager.py](../app/services/retrieval/index_manager.py) 中引入 `asyncio.Semaphore(4)` 保序有界并发批向量化，943 切片全量建索引墙钟耗时从 **`411.4 s` 降至 `104.3 s`（提速 `3.94×`）**，PG/Chroma/BM25 三方 `943/943/943` 严格一致；
   3. 在压测报告与 README 中如实记录同主体大规模年报下的 Rerank 偏移区间（`[0.570, 0.672]` vs 库内 `[0.865, 0.943]`），给出大型单主体库调高 `RAG_MIN_RERANK_SCORE` 至 `0.70–0.75` 的可配置建议，同时验证了双层拒答与 Top-5 召回边界下的零幻觉表现。
 
+---
+
+## Case 12：单 Worker 事件循环阻塞、建索引半失败幽灵向量与大文档召回/口算加固（P1，v1.3）
+
+- **问题暴露来源**：[v1.2-full-141p-e2e-stress-report.md](reports/v1.2-full-141p-e2e-stress-report.md) 与单机单 Worker 生产并发审查
+- **排查发现的 3 类底层风险**：
+  1. **事件循环阻塞与 BM25 写锁卡读**：原 `parse_pdf`、`chunk_document`、`jieba` 批量分词、`BM25Okapi` 重建及 ChromaDB 惰性初始化均在事件循环线程直接执行，且 `BM25MemoryIndex` 读写共用同一把 `asyncio.Lock`；处理 141 页大 PDF 或热同步重建时会导致并发 `/api/v1/chat/stream` SSE 流与 `/health` 抖动停顿；
+  2. **大规模分批建索引半失败与 OOM 强杀遗留“幽灵向量”**：95 批 `text-embedding-v4` 若中途遇到 429/超时或进程强杀，重启后可能留下卡死在 `PARSING` / `EXTRACTING` / `INDEXING` 的僵尸文档与 ChromaDB 残余幽灵向量；
+  3. **943 切片大文档下的固定 `top_k=5` 瓶颈与 Agent 偶发口算**：`S1`（合并 vs 母公司双口径）与 `S3`（跨页三指标）在 943 块下 `top_k=5` 难以装全全部跨页表格；`S4` 中 Agent 虽调用了 `safe_calc` 算占比和差额，但顺手心算两分部营收加总 `2,492,520,067.15` 写入 `[C#]` 句导致被核验拦截。
+- **工程根治**（[pdf_parser.py](../app/services/ingestion/pdf_parser.py)、[index_manager.py](../app/services/retrieval/index_manager.py)、[hybrid_retriever.py](../app/services/retrieval/hybrid_retriever.py)、[main.py](../app/main.py)、[agent_system_v1.txt](../configs/prompts/agent_system_v1.txt)）：
+  1. **全链路工作线程卸载 + Copy-on-Write BM25**：将整文档 PDF 解析（扫描页通过 `run_coroutine_threadsafe` 桥接异步 OCR）、切分、ChromaDB 客户端调用与 `jieba`/`BM25Okapi` 构造全部卸载至 `asyncio.to_thread`；`BM25MemoryIndex` 改为不可变 `_BM25Snapshot` 写时复制并在后台构造完成后执行微秒级原子引用替换，并发读彻底无锁；
+  2. **原子建索引回滚 + FastAPI `lifespan` 启动对账自愈**：新增 `003_add_indexing_status.sql` 引入 `INDEXING` 中间态；分批 Embedding 全量在内存成功后才写 Chroma → 原子切换 BM25 → 提交 PG `INDEXED`，中途任意批次 429/超时自动清空该文档 Chroma 残余与 BM25 并置 `FAILED`；服务启动时自动把上次崩溃遗留的 `PARSING`/`EXTRACTING`/`INDEXING` 标为 `FAILED`（可 `/retry`），同时扫描清除 ChromaDB 中非 `INDEXED` 幽灵向量并重建 BM25，保证 `PG == ChromaDB == BM25` 三方强一致；
+  3. **0-LLM 多口径/多指标自适应召回 + 彻底禁口算**：库内切片 `> 200` 块遇双口径（如 `合并`+`母公司`）或 ≥ 2 个并列财务指标时自动放宽 `effective_top_k=8`、并行拆分双口径召回并轮询归并去重（完整写入 `query_traces.retrieval_debug`）；强化 `agent_system_v1.txt` 严禁哪怕最简单的两数相加心算。
+- **验证与当前边界**（[test_concurrency_and_recovery.py](../tests/test_concurrency_and_recovery.py)）：
+  - 并发压测单测验证 CoW 重建与耗时 PDF 解析期间 `/health` 与并发检索无阻塞立即返回；故障注入单测 100% 覆盖“第 2/3 批 Embedding 429 回滚”与“启动前 3 份卡死文档 + 4 条幽灵向量自愈清零”；当前崩溃恢复采用启动对账转 `FAILED` + `/retry` 重跑模型（非自动断点续传队列）。
+
+

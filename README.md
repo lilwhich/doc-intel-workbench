@@ -81,6 +81,11 @@ flowchart LR
   - **Text-to-SQL 第二道防线**：PostgreSQL 内核级 `SET LOCAL TRANSACTION READ ONLY` + `SET LOCAL statement_timeout = '3000ms'`；
   - **AST 安全计算器**：基于 `ast.parse(..., mode="eval")` + `Decimal` 精确运算，零 `eval()` / `exec()`，内置表达式长度、AST 深度与幂指数防 DoS 护栏。
 - **零构建原生精密前端工作台**：纯原生 HTML / CSS / ES Module JS（零外部 CDN、零未转义 `innerHTML`），支持 **`Auto | RAG | Agent`** 三态模式切换（默认 `Auto` 确定性快慢双路路由）、POST SSE 阶段进度与工具调用卡片、点击已核验 `[C#]` 在 PDF 原页图片上基于 `ResizeObserver` 像素级高亮 `bbox`、全链路 `trace_id` 调试器及左右对照人工复核台。
+- **单 Worker 并发韧性与启动崩溃自愈（v1.3）**：
+  - **零事件循环阻塞**：PDF 解析（`PyMuPDF`/`pdfplumber`）、文档切分、`jieba` 分词重建 BM25 与本地 ChromaDB 同步客户端调用全部通过 `asyncio.to_thread` 卸载至受控工作线程，后台长文档解析与建索引期间绝不阻塞并发 `/api/v1/chat/stream` SSE 流与 `/health`；
+  - **Copy-on-Write 无锁读 BM25**：写路径在后台工作线程构造全新不可变 `BM25Okapi` 快照后执行微秒级原子引用切换，并发查询全程无锁读只读快照；
+  - **原子化建索引回滚 + 启动一致性对账**：先在内存并发完成全部 Embedding 批次后再写 ChromaDB、原子切换 BM25 并提交 PG `INDEXED`；中途任一批次 429/超时立即回滚清理残余向量并置 `FAILED`（支持 `/retry`）；FastAPI `lifespan` 启动时自动将进程异常中断遗留在 `PARSING` / `EXTRACTING` / `INDEXING` 的文档恢复为 `FAILED` 并清除 ChromaDB“幽灵向量”，确保重启后 `PG (INDEXED chunks) == ChromaDB == BM25MemoryIndex` 严格一致；
+  - **大文档多口径/多指标自适应召回**：库内切片超过阈值（默认 `> 200` 块）且问句包含双口径（如 `合并` + `母公司`）或 2 个以上并列财务指标时，确定性（0 LLM）将 `effective_top_k` 弹性放宽至 `8` 并执行双口径并行召回合并去重，同时在 `query_traces.retrieval_debug` 完整留痕。
 - **公网演示防刷护栏（`DEMO_MODE`）**：开启 `DEMO_MODE=true` 后自动生效内存滑动窗口单 IP 限流（对话 RPM / 每日对话与上传上限，超限 HTTP `429`）与公网防删保护（禁止 `DELETE` 预置演示文档，返回 HTTP `403`）；默认关闭不影响本地开发与 CI。
 
 ---
@@ -156,7 +161,7 @@ flowchart LR
 - **对抗 SQL 注入拦截率**：`39 / 39`（**`100%`**，含多语句堆叠、数据修改 CTE、`pg_sleep` / `pg_read_file`、非白名单表与跨 Schema 访问，外加真实 PG16 `READ ONLY` 事务与 `statement_timeout` 实测）；
 - **对抗计算表达式拦截率**：`30 / 30`（**`100%`**，含 `__import__` / `__subclasses__` / `eval` / 除零 / `10**1000000` DoS / AST 超深）；
 - **前端安全与托管测试**：`0` 外部链接、`0` `eval`/`innerHTML` 漏洞、`5/5` 静态目录穿越拦截、真实浏览器 `1440×900` 与 `1280×800` 零控制台错误；
-- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`356 passed, 0 failed, 0 warnings`**（含财务主表元级精度裁决正反单测、30 题口语化 OOD 路由门禁单测、B1 反幻觉篡改与 Decimal 单位等价单测、B2 `mode="auto"` 集成测试、B3 `DEMO_MODE` 单 IP 限流与 403 防删测试）。
+- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`364 passed, 0 failed, 0 warnings`**（含 v1.3 CoW BM25 并发防阻塞、PDF 线程卸载、分批 Embedding 429 回滚、启动崩溃自愈去幽灵向量与多口径自适应召回单测，以及财务主表元级精度裁决、30 题口语 OOD 路由门禁、B1 反幻觉篡改、B2 `mode="auto"`、B3 `DEMO_MODE` 限流测试）。
 
 ---
 
@@ -216,7 +221,7 @@ doc-intel-workbench/
 ├── eval/                    # 100 题分层评测集、30 题口语化 OOD 路由对抗集、阈值标定与 V1-V4.1 消融门禁脚本
 ├── frontend/                # 零构建纯原生 HTML/CSS/ES Module JS 工作台
 ├── scripts/                 # 演示语料幂等种子脚本、引用归因诊断脚本与退化扫描件脚本
-├── tests/                   # 356 项单元测试、安全护栏测试与真实 PG16+Chroma 集成测试
+├── tests/                   # 364 项单元测试、并发/崩溃自愈、安全护栏与真实 PG16+Chroma 集成测试
 ├── Dockerfile               # 多阶段非 root 精简生产镜像
 └── docker-compose.yml       # 2C2G 内存限额编排（PG16 + 单 Worker App + Nginx）
 ```
@@ -239,7 +244,7 @@ doc-intel-workbench/
 | 维度 | 当前轻量实现与架构边界 | 为何在单机 2C2G 下如此取舍 | 生产级多实例演进路径 |
 | :--- | :--- | :--- | :--- |
 | **1. 检索与多副本扩展** | `--workers 1` + 进程内 `BM25MemoryIndex` + 本地嵌入式 `ChromaDB` | 单进程常驻内存 `< 350 MB`，彻底避免多 Worker 间人工复核热同步状态漂移，零额外检索引擎运维成本 | 多副本水平扩容时，将词法检索迁移至 PostgreSQL `pg_trgm` / `zhparser`（或独立 OpenSearch/Meilisearch），向量库切换为独立向量服务或 `pgvector` |
-| **2. 后台解析与建索引队列** | FastAPI 进程内 `asyncio` 后台任务（`Semaphore` 限并发） | 零中间件依赖，单容器即可完成上传、解析、抽取与分批建索引 | 进程重启会丢失运行中的解析/索引任务；生产环境替换为 **Redis + ARQ / Celery** 持久化任务队列，支持断点续传、死信重试与独立 Worker 弹性扩缩 |
+| **2. 后台解析与建索引队列** | FastAPI 进程内 `asyncio` 后台任务（`Semaphore` 限并发）+ **v1.3 原子回滚与启动崩溃自愈**（自动识别卡死在 `PARSING`/`EXTRACTING`/`INDEXING` 文档转 `FAILED` 并清除 Chroma 幽灵向量，支持 `/retry` 恢复） | 零中间件依赖，单容器即可完成上传、解析、抽取与分批建索引，并守住重启后的三方存储强一致底线 | 当前重启自愈需人工或客户端触发 `/retry` 重跑而非断点续传；生产高吞吐场景可平滑替换为 **Redis + ARQ / Celery** 持久化任务队列，支持自动退避重试与独立 Worker 弹性扩缩 |
 | **3. 租户隔离与鉴权** | 单租户无鉴权（仅提供公网演示防刷 `DEMO_MODE` 单 IP 限流与 `DELETE` 403 保护） | 降低本地联调与作品演示门槛，专注文档解析、HITL 与跨源问答核心链路 | 接入 **JWT / OIDC + RBAC** 权限体系，为 PostgreSQL 全表（含 `query_traces`、`review_queue`）与向量元数据注入强制 `tenant_id` 隔离及 Row-Level Security |
 | **4. 结构化台账 Schema** | 固定**合同台账 + 财务指标台账**双表 Schema + 声明式 YAML 清洗规则 | 强类型 `CHECK` / `UNIQUE` 约束确保 SQL 聚合稳定性与 100% 脏数据拦截，避免宽 JSONB 查询失控 | 演进为**可配置动态 Schema 注册表**（按文档类别管理字段元数据、YAML 清洗规则与动态生成受控只读 SQL 视图白名单） |
 | **5. `tool_derived_numbers` 引用豁免边界** | 豁免当次 `safe_calc` / `sql_results` 真实返回值在带 `[C#]` 句中的误杀，同时严格拦截未经过工具的模型口算与数字篡改 | 解决跨源计算句被纯文档核验器大面积误杀的痛点（引用通过率 `60.0% → 86.1%`），并守住反幻觉底线 | 核验器保障“工具输出不被篡改”，但 **SQL 自身业务口径是否正确**（如漏加过滤条件）仍依赖只读护栏 + `sql_results` 透明展示供人工复核；后续可叠加语义口径断言与 SQL 模板校验 |

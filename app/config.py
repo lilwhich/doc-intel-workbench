@@ -113,6 +113,9 @@ class Settings(BaseSettings):
     rag_rrf_k: int = Field(default=60, ge=1)
     rag_rrf_top_m: int = Field(default=15, ge=1, le=100)
     rag_rerank_top_k: int = Field(default=5, ge=1, le=20)
+    rag_adaptive_recall_enabled: bool = True
+    rag_adaptive_pool_threshold: int = Field(default=200, ge=1)
+    rag_adaptive_expanded_top_k: int = Field(default=8, ge=1, le=20)
     rag_min_rerank_score: float = Field(default=0.55, ge=0.0, le=1.0)
     rag_min_citation_fuzzy: float = Field(default=0.55, ge=0.0, le=1.0)
     rag_answer_prompt_file: str = "rag_answer_v1.txt"
