@@ -50,9 +50,10 @@ flowchart LR
     subgraph RAG_AGENT["M2 混合检索 + M3 受控跨源 Agent"]
         PG1 --> IDX["三方一致索引管理器<br/>ChromaDB + 内存 BM25(jieba)"]
         SYNC --> IDX
-        API -->|mode=rag| RET["HybridRetriever<br/>Dense + BM25 -> RRF -> qwen3-rerank<br/>Layer 1 阈值短路 (0.55)"]
-        RET --> VER["流尾确定性引用核验<br/>[C#] 防越界 + rapidfuzz + 数值防篡改"]
-        API -->|mode=agent| AG["手写受控单 Agent 循环<br/>步数/Token/耗时三熔断器"]
+        API -->|mode=auto 零LLM路由| RTR["IntentRouter (<50us 规则打分)<br/>单文档/拒答走快路径 · 跨源/计算走慢路径"]
+        RTR -->|fast / mode=rag| RET["HybridRetriever<br/>Dense + BM25 -> RRF -> qwen3-rerank<br/>Layer 1 阈值短路 (0.55)"]
+        RET --> VER["流尾确定性引用核验<br/>Decimal单位等价 + 工具值豁免 + 数值防篡改"]
+        RTR -->|slow / mode=agent| AG["手写受控单 Agent 循环<br/>并行工具调用 · 步数/Token/耗时三熔断器"]
         AG --> SQL["sql_query 只读工具<br/>sqlglot AST 护栏 + PG READ ONLY"]
         AG --> CALC["safe_calc 安全计算器<br/>Python AST + Decimal (零 eval)"]
         AG --> DOCS["doc_search 检索工具<br/>共享证据池 [C1..CK]"]
@@ -79,7 +80,8 @@ flowchart LR
   - **Text-to-SQL 第一道防线**：`sqlglot (dialect="postgres")` 静态 AST 解析——强制单语句、仅放行只读 `SELECT`（封死数据修改 CTE 与嵌套写操作）、严格 3 表白名单（`contract_ledger` / `financial_metrics_ledger` / `documents`）、禁 `SELECT INTO` / `FOR UPDATE` / `pg_sleep` / `pg_read_file` 等危险函数、自动改写钳位 `LIMIT 50`；
   - **Text-to-SQL 第二道防线**：PostgreSQL 内核级 `SET LOCAL TRANSACTION READ ONLY` + `SET LOCAL statement_timeout = '3000ms'`；
   - **AST 安全计算器**：基于 `ast.parse(..., mode="eval")` + `Decimal` 精确运算，零 `eval()` / `exec()`，内置表达式长度、AST 深度与幂指数防 DoS 护栏。
-- **零构建原生精密前端工作台**：纯原生 HTML / CSS / ES Module JS（零外部 CDN、零未转义 `innerHTML`），支持 `RAG | Agent` 模式切换、POST SSE 阶段进度与工具调用卡片、点击已核验 `[C#]` 在 PDF 原页图片上基于 `ResizeObserver` 像素级高亮 `bbox`、全链路 `trace_id` 调试器及左右对照人工复核台。
+- **零构建原生精密前端工作台**：纯原生 HTML / CSS / ES Module JS（零外部 CDN、零未转义 `innerHTML`），支持 **`Auto | RAG | Agent`** 三态模式切换（默认 `Auto` 确定性快慢双路路由）、POST SSE 阶段进度与工具调用卡片、点击已核验 `[C#]` 在 PDF 原页图片上基于 `ResizeObserver` 像素级高亮 `bbox`、全链路 `trace_id` 调试器及左右对照人工复核台。
+- **公网演示防刷护栏（`DEMO_MODE`）**：开启 `DEMO_MODE=true` 后自动生效内存滑动窗口单 IP 限流（对话 RPM / 每日对话与上传上限，超限 HTTP `429`）与公网防删保护（禁止 `DELETE` 预置演示文档，返回 HTTP `403`）；默认关闭不影响本地开发与 CI。
 
 ---
 
@@ -115,25 +117,37 @@ flowchart LR
 - **库外负样本分布**：`min = 0.2248`、`median = 0.2532`、`p90 = 0.2990`、`max = 0.3110`（含 M2.5 半相关跨领域实测 `0.4821`）；
 - **标定默认拐点**：**`RAG_MIN_RERANK_SCORE = 0.55`** → L4 库外零 LLM 短路率 **`100.00% (15/15)`**，L1+L2 库内误杀率 **`0.00% (0/50)`**。
 
-### 3.4 M4 V1–V4 真实 API 消融对比（40 题 5 层等比例分层抽样，共 160 次实测）
+### 3.4 v1.1 真实公开三类文档端到端实测（对比 CI 合成回归语料）
 
-模型栈：Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4` + `qwen3-rerank`（`RAG_MIN_RERANK_SCORE = 0.55`），详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)：
+> **语料边界明确区分**：为回应“纯合成语料”局限，v1.1 在独立隔离环境使用 **3 份未经改造的真实公开中文 PDF（总计 27 页）** 走通全链路实测（详见 [v1.1-real-corpus-e2e.md](docs/reports/v1.1-real-corpus-e2e.md)）；而 `data/demo_corpus/` 下的 5 份轻量确定性 PDF 仅作为 CI 回归与一键部署的字节级可复现基准种子包。
 
-| 消融版本 | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 引用核验通过率 | P50 延迟 | 平均 Token |
+| 真实公开文档 | 类别 / 页数 | 入库耗时 | 门控与 HITL 闭环 | `mode="auto"` 端到端实测结论 |
+| :--- | :---: | :---: | :--- | :--- |
+| 财政部《中央和国家机关差旅费管理办法》（财行〔2013〕531号，新疆大学计财处公开 PDF） | 制度 / **10 页** | `5,787 ms` | 直通索引（`9` 块） | Fast RAG 准确答出职级交通与 `80元/天` 市内交通费，引用 **`2/2`** 通过，定位 P3 表格 + P5 条款共 `33` 个 `bbox` |
+| 苏州市吴江区平望镇人民政府《平望镇数智中心项目》公开中标政府采购合同 PDF | 合同 / **6 页** | `3,343 ms` | 拦截 `2` 项（缺失固定到期日 + 付款条款锚定）→ 核销热同步 `2/2 TRUE` | 自动入账 `JSZC-320509-JZCG-C2025-0088001`（`840,000.00 CNY`、`6%`）；Fast RAG 引用 **`4/4`** 通过（`23` 个 `bbox`）；Slow Agent 2 步并行算税 `792,452.83×6%=47,547.17元` 核验一致 |
+| 上市公司《南方黑芝麻2024年年度报告》11 页精华样本 | 财报 / **11 页** | `12,129 ms` | 拦截 `1` 项（`1.14%` 分部抵销勾稽）→ 核销热同步 `1/1 TRUE` | Slow Agent 准确算出食品业营收占比 `72.76%` 并查证 `28,009,042.46元` 分部间抵销；库外题 `3,434 ms` **`0` Token** 短路拒答 |
+
+### 3.5 M4 / v1.1 V1–V4.1 真实 API 消融对比（40 题 5 层等比例分层抽样）
+
+统一模型栈：Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4` + `qwen3-rerank`（`RAG_MIN_RERANK_SCORE = 0.55`），详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md) 与 [v1.1-citation-root-cause.md](docs/reports/v1.1-citation-root-cause.md)：
+
+| 消融版本 | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 引用核验通过率 | P50 / P95 延迟 | 平均 Token |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **V1: Dense-Only Baseline** | 90.0% | 80.0% | 50.0% | **75.0%** | 17.9% | **100.0%** | 0.0% | 0.0% | 3,461 ms | 1,611 |
-| **V2: Hybrid RRF (+BM25)** | 100.0% | 80.0% | 62.5% | **82.1%** | 17.9% | **100.0%** | 0.0% | 65.7% | 3,358 ms | 1,753 |
-| **V3: Full M2 RAG (+Rerank+DualGate)** | 90.0% | 100.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | **69.2%** | 5,174 ms | 1,645 |
-| **V4: Full System (+Agent+SQL+Calc)** | **100.0%** | **100.0%** | **87.5%** | **96.4%** | **0.0%** | **91.7%** | 0.0%* | **60.0%** | 7,854 ms | 8,781 |
+| **V1: Dense-Only Baseline** *(v1.0)* | 90.0% | 80.0% | 50.0% | **75.0%** | 17.9% | **100.0%** | 0.0% | 0.0% | 3,461 / 6,328 ms | 1,611 |
+| **V2: Hybrid RRF (+BM25)** *(v1.0)* | 100.0% | 80.0% | 62.5% | **82.1%** | 17.9% | **100.0%** | 0.0% | 65.7% | 3,358 / 5,058 ms | 1,753 |
+| **V3 (v1.0): Full M2 RAG** | 90.0% | 100.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | 69.2% | 5,174 / 10,222 ms | 1,645 |
+| **V3 (v1.1): Full M2 RAG** | **100.0%** | 90.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | **`89.7%`** | 7,613 / 15,167 ms | 1,866 |
+| **V4: Pure Agent** *(v1.0)* | 100.0% | 100.0% | 87.5% | **96.4%** | 0.0% | 91.7% | 0.0% | 60.0% | 7,854 / 26,018 ms | 8,781 |
+| **V4.1: Auto Fast/Slow Router** *(v1.1 默认)* | **100.0%** | 90.0%* | **87.5%** | **92.9%*** | **0.0%** | **`100.0%`** | **`100.0%`** | **`86.1%`** | **8,036 / 18,764 ms** | **`3,963`** |
 
-> *注：V4 在 L1–L3 总命中率（`+21.4 pp`）、L3 跨源联合推理（`+37.5 pp`）与零库内误拒（`0.0%`）上全面领先 V1；而在纯库外题成本控制上，V3 通过 Layer 1 实现 100% 零 LLM 短路（`0` token），V4 需经过首轮规划再触发拒答（约 2,450 tokens）。前端因此保留 `RAG | Agent` 模式一键切换。
+> *注：相比纯 Agent（V4），**V4.1（Auto 快慢双路路由）**将引用核验通过率从 `60.0%` 提升至 **`86.1%`（`+26.1 pp`）**、L4 零 LLM 短路率恢复至 **`100.0%`**、L4+L5 拒答率达 **`100.0%`**、平均 Token 从 `8,781` 压降至 **`3,963`（`-54.9%`）**、整体 P95 延迟从 `26,018 ms` 压降至 **`18,764 ms`（`-27.9%`）**（其中占 80% 流量的快路径 P95 为 **`11,237 ms`**）。两道严格字面未命中的 `L2-23`/`L3-06` 核心财务数值与算术结果均 100% 准确（仅未回显合同编号），详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)。
 
-### 3.5 安全护栏与自动化测试门禁
+### 3.6 安全护栏与自动化测试门禁
 
 - **对抗 SQL 注入拦截率**：`39 / 39`（**`100%`**，含多语句堆叠、数据修改 CTE、`pg_sleep` / `pg_read_file`、非白名单表与跨 Schema 访问，外加真实 PG16 `READ ONLY` 事务与 `statement_timeout` 实测）；
 - **对抗计算表达式拦截率**：`30 / 30`（**`100%`**，含 `__import__` / `__subclasses__` / `eval` / 除零 / `10**1000000` DoS / AST 超深）；
 - **前端安全与托管测试**：`0` 外部链接、`0` `eval`/`innerHTML` 漏洞、`5/5` 静态目录穿越拦截、真实浏览器 `1440×900` 与 `1280×800` 零控制台错误；
-- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -v` **`292 passed, 0 failed, 0 warnings`**。
+- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`342 passed, 0 failed, 0 warnings`**（含 B1 反幻觉篡改与 Decimal 单位等价单测、B2 路由器与 `mode="auto"` 集成测试、B3 `DEMO_MODE` 单 IP 限流与 403 防删测试）。
 
 ---
 
@@ -162,13 +176,11 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 
 ### 4.2 2 核 2G 云服务器 Docker Compose 一键部署
 
-完整调优参数、Swap 建议、SSE 排障与备份恢复命令见 [docs/deployment-2c2g.md](docs/deployment-2c2g.md)：
+完整调优参数、Swap 建议、`DEMO_MODE` 公网防刷护栏、SSE 排障与备份恢复命令见 [docs/deployment-2c2g.md](docs/deployment-2c2g.md)：
 
 ```bash
-cp .env.example .env   # 填入生产密钥与 POSTGRES_PASSWORD
-docker compose up -d --build
-curl -fsS http://127.0.0.1/health
-docker compose exec app python -m scripts.seed_demo_corpus --offline-fallback-only
+cp .env.example .env   # 填入生产密钥与 POSTGRES_PASSWORD；公网演示建议开启 DEMO_MODE=true
+bash deploy/deploy-vps.sh
 ```
 
 ### 4.3 运行评测与测试套件
@@ -178,7 +190,7 @@ ruff check app scripts eval tests
 pytest -v
 python -m eval.eval_extraction
 python -m eval.calibrate_rerank_threshold
-python -m eval.eval_ablation --variants v1,v2,v3,v4 --limit 40 --rpm 18 --resume
+python -m eval.eval_ablation --variants v1,v2,v3,v4,v41 --limit 40 --rpm 12 --resume
 ```
 
 ---
@@ -190,12 +202,12 @@ doc-intel-workbench/
 ├── app/                     # FastAPI 入口、配置中心、ORM/SQL 迁移、API 与 6 大领域服务
 ├── configs/                 # YAML 声明式清洗规则（mappings/）与版本化纯文本 Prompt（prompts/）
 ├── data/demo_corpus/        # 确定性生成的轻量演示 PDF 种子包（总计 ~17 KB）
-├── deploy/                  # 2C2G Nginx 反向代理与 SSE 防缓冲配置
+├── deploy/                  # 2C2G Nginx SSE 防缓冲配置与一键 VPS 部署脚本（deploy-vps.sh）
 ├── docs/                    # 架构红线、各阶段规格、bad_cases.md、2C2G 部署手册与实测报告
-├── eval/                    # 100 题分层评测集、阈值标定与 V1-V4 消融门禁脚本
+├── eval/                    # 100 题分层评测集、阈值标定与 V1-V4.1 消融门禁脚本
 ├── frontend/                # 零构建纯原生 HTML/CSS/ES Module JS 工作台
-├── scripts/                 # 演示语料幂等种子脚本与退化扫描件生成脚本
-├── tests/                   # 292 项单元测试、安全护栏测试与真实 PG16+Chroma 集成测试
+├── scripts/                 # 演示语料幂等种子脚本、引用归因诊断脚本与退化扫描件脚本
+├── tests/                   # 342 项单元测试、安全护栏测试与真实 PG16+Chroma 集成测试
 ├── Dockerfile               # 多阶段非 root 精简生产镜像
 └── docker-compose.yml       # 2C2G 内存限额编排（PG16 + 单 Worker App + Nginx）
 ```
@@ -203,12 +215,14 @@ doc-intel-workbench/
 - 全局架构红线：[docs/00-project-rules.md](docs/00-project-rules.md)
 - 真实工程排坑复盘录：[docs/bad_cases.md](docs/bad_cases.md)
 - 2C2G 云服务器部署手册：[docs/deployment-2c2g.md](docs/deployment-2c2g.md)
-- 百题分层与 V1–V4 消融实测报告：[docs/reports/m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)
+- 百题分层与 V1–V4.1 消融实测报告：[docs/reports/m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)
+- v1.1 引用核验根因归因报告：[docs/reports/v1.1-citation-root-cause.md](docs/reports/v1.1-citation-root-cause.md)
+- v1.1 真实公开三类文档端到端实测报告：[docs/reports/v1.1-real-corpus-e2e.md](docs/reports/v1.1-real-corpus-e2e.md)
 
 ---
 
 ## 6. 已知局限与后续演进方向
 
 1. **进程内 BM25 单 Worker 边界**：当前采用单 Worker + 异步 I/O 适配 2C2G 轻量部署；若未来扩展至多副本水平扩容，可将词法索引平滑替换为 PostgreSQL `pg_trgm` / `pg_search` 或外部轻量搜索引擎以解除单进程约束。
-2. **Agent 模式的库外题前置短路优化**：M4 消融表明 V4 相比 V3 在纯库外题（L4）上多消耗一轮规划 Token；后续可在 `AgentRunner` 入口引入轻量只读意图分类器或快速 Layer 1 预检，兼顾 V4 的 96.4% 跨源准确率与 V3 的 100% 零 Token 短路成本优势。
+2. **慢路径 Agent 概括句与超长复杂多跳优化**：`mode="auto"` 已通过零 LLM 确定性路由将 80% 单文档与拒答流量压降至快路径（`L4` 100% 零 Token 短路）；对于极复杂的多步跨源计算题，后续可进一步探索结构化输出分段模板与动态工具预算。
 3. **扫描件高精度版面 OCR**：当前通过 `OCRProvider` 协议解耦了 Stub 与 Gemini 多模态 OCR，并预留了可选 `RapidOCR` 扩展槽位；面向超高页数纯扫描合同库时，可按页级异步任务队列引入批量并发限流与版面区域级 OCR 坐标映射。
