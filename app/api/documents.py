@@ -37,6 +37,7 @@ from app.schemas.documents import (
     DocumentSummary,
     DocumentUploadResponse,
 )
+from app.services.demo_guard import enforce_upload_limits, forbid_public_delete
 from app.services.ingestion.file_validator import (
     build_safe_storage_path,
     ensure_path_within_dir,
@@ -65,6 +66,7 @@ def _get_app_settings(request: Request) -> Settings:
     "/upload",
     response_model=DocumentUploadResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(enforce_upload_limits)],
 )
 async def upload_document(
     request: Request,
@@ -295,6 +297,7 @@ async def get_document_chunks(
     "/{doc_id}/retry",
     response_model=DocumentRetryResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(enforce_upload_limits)],
 )
 async def retry_document(
     doc_id: uuid.UUID,
@@ -355,7 +358,11 @@ async def get_document_page_image(
     return Response(content=png_bytes, media_type="image/png")
 
 
-@router.post("/{doc_id}/index", response_model=DocumentIndexResponse)
+@router.post(
+    "/{doc_id}/index",
+    response_model=DocumentIndexResponse,
+    dependencies=[Depends(enforce_upload_limits)],
+)
 async def index_document(
     doc_id: uuid.UUID,
     request: Request,
@@ -364,7 +371,11 @@ async def index_document(
     return await manager.index_document(doc_id)
 
 
-@router.delete("/{doc_id}", response_model=DocumentDeleteResponse)
+@router.delete(
+    "/{doc_id}",
+    response_model=DocumentDeleteResponse,
+    dependencies=[Depends(forbid_public_delete)],
+)
 async def delete_document(
     doc_id: uuid.UUID,
     request: Request,

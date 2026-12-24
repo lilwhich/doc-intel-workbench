@@ -11,13 +11,14 @@ from app.schemas.extraction import TokenUsage
 from app.schemas.parsing import BBox
 
 ChatMode = Literal["rag", "agent"]
+RequestMode = Literal["rag", "agent", "auto"]
 RouteType = Literal["RAG_ONLY", "SQL_ONLY", "HYBRID_AGENT", "REFUSED"]
 RefusalLayer = Literal["LAYER1_RERANK_GATE", "LAYER2_LLM_ABSTAIN"]
 
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
-    mode: ChatMode = "rag"
+    mode: RequestMode = "rag"
     doc_ids: list[uuid.UUID] | None = None
     doc_category: DocCategory | None = None
     top_k: int | None = Field(default=None, ge=1, le=20)
@@ -95,6 +96,7 @@ class ChatResponse(BaseModel):
     latency_ms: int = Field(ge=0)
     ttft_ms: int = Field(ge=0)
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
+    router_decision: dict[str, Any] | None = None
 
 
 class DocumentIndexResponse(BaseModel):

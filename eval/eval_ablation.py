@@ -32,6 +32,7 @@ from app.db.session import DatabaseManager
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.agent.llm_tools_client import GeminiToolCallingClient
 from app.services.agent.runner import AgentRunner
+from app.services.chat_dispatch import dispatch_answer
 from app.services.retrieval.citation_verifier import CitationVerifier
 from app.services.retrieval.clients import (
     GeminiChatClient,
@@ -47,12 +48,13 @@ DEFAULT_CHECKPOINT_PATH = PROJECT_ROOT / "eval" / "reports" / "ablation_checkpoi
 DEFAULT_JSON_REPORT_PATH = PROJECT_ROOT / "eval" / "reports" / "ablation_report.json"
 DEFAULT_MD_REPORT_PATH = PROJECT_ROOT / "docs" / "reports" / "m4-ablation-eval-report.md"
 
-VALID_VARIANTS: tuple[str, ...] = ("v1", "v2", "v3", "v4")
+VALID_VARIANTS: tuple[str, ...] = ("v1", "v2", "v3", "v4", "v41")
 VARIANT_LABELS: dict[str, str] = {
     "v1": "V1: Baseline Dense-Only RAG",
     "v2": "V2: Hybrid RRF RAG (Dense+BM25)",
     "v3": "V3: Full M2 RAG (+Rerank+DualGate+CiteVerify)",
     "v4": "V4: Full System (M2 + M3 Agent + SQL + Calc)",
+    "v41": "V4.1: Auto Fast/Slow Router (V3 fast path + Agent slow path)",
 }
 
 _NUMBER_TOKEN_RE = re.compile(
@@ -504,6 +506,9 @@ def _record_from_chat_response(
         "fuse_triggered": resp.fuse_triggered,
         "latency_ms": resp.latency_ms,
         "total_tokens": resp.token_usage.total_tokens,
+        "answer_full": resp.answer,
+        "router_path": (resp.router_decision or {}).get("path"),
+        "tool_names": [t.tool_name for t in resp.tool_calls],
         "error": None,
     }
 
@@ -601,6 +606,16 @@ def format_ablation_markdown_report(report: dict[str, Any]) -> str:
         lines.append(
             f"- **L4+L5 拒答准确率**：`{m1['refusal_accuracy']*100:.1f}%` → "
             f"**`{m4['refusal_accuracy']*100:.1f}%`**（`{delta_ref:+.1f} pp`）；"
+        )
+    if "v41" in variants:
+        m41 = variants["v41"]["metrics"]
+        lines.append(
+            f"- **V4.1（Auto 快慢双路）目标核查**：引用核验通过率 "
+            f"`{m41['citation_verified_rate']*100:.1f}%`（目标 ≥ 85%）；"
+            f"L4 零 LLM 短路率 `{m41['l4_layer1_short_circuit_rate']*100:.1f}%`（目标 100%）；"
+            f"L4+L5 拒答率 `{m41['refusal_accuracy']*100:.1f}%`（目标 ≥ 95%）；"
+            f"L1–L3 总命中率 `{m41['overall_answerable_accuracy']*100:.1f}%`（目标 ≥ 95%）；"
+            f"P95 `{m41['p95_latency_ms']} ms`；平均 Token `{m41['avg_total_tokens']:.0f}`。"
         )
     if "v3" in variants:
         m3 = variants["v3"]["metrics"]
@@ -738,7 +753,7 @@ async def run_ablation(
                     assert rag_service is not None and agent_runner is not None
                     req = ChatRequest(
                         question=q["question"],
-                        mode="agent" if variant == "v4" else "rag",
+                        mode={"v4": "agent", "v41": "auto"}.get(variant, "rag"),
                     )
                     try:
                         if variant == "v1":
@@ -764,6 +779,10 @@ async def run_ablation(
                                 enable_rerank=True,
                                 enable_layer1_refusal=True,
                                 enable_citation_verify=True,
+                            )
+                        elif variant == "v41":
+                            resp = await dispatch_answer(
+                                req, rag=rag_service, agent=agent_runner
                             )
                         else:
                             resp = await agent_runner.answer(req)
@@ -861,7 +880,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--variants",
         type=str,
         default="v1,v2,v3,v4",
-        help="逗号分隔的消融版本列表（v1,v2,v3,v4）",
+        help="逗号分隔的消融版本列表（v1,v2,v3,v4,v41）",
     )
     parser.add_argument(
         "--limit",

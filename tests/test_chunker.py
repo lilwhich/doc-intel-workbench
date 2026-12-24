@@ -291,3 +291,34 @@ def test_arabic_subheading_level3_and_long_sentence_guard() -> None:
     )
     assert "本公司于2024年度实现营业收入" in chunks[1].content
     assert "2、说明完毕。" in chunks[1].content
+
+
+def test_numbered_clause_body_first_line_is_not_swallowed_into_section_title() -> None:
+    """回归：形如 3.3 / 4.2 的条款正文首行不得被误判为标题吞入 section_title 而从 content 消失。"""
+    doc = ParsedDocument(
+        file_type="pdf",
+        page_count=1,
+        blocks=[
+            ParsedBlock(
+                block_type="heading", content="第四章 发票核验", page_num=1, heading_level=1
+            ),
+            ParsedBlock(
+                block_type="text",
+                content=(
+                    "4.2 合同付款报销须同步关联已过审的合同编号、业务验收单"
+                    "以及对应法定税率（现代服务业6%或"
+                ),
+                page_num=1,
+            ),
+            ParsedBlock(
+                block_type="text",
+                content="货物销售13%）的增值税专用发票，严禁无合同提前放款。",
+                page_num=1,
+            ),
+        ],
+    )
+    chunks = chunk_document(doc, "制度.pdf")
+    assert len(chunks) == 1
+    assert chunks[0].section_title == "第四章 发票核验"
+    assert "现代服务业6%" in chunks[0].content
+    assert "货物销售13%" in chunks[0].content

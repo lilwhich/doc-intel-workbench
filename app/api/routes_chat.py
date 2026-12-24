@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.agent.runner import AgentRunner
+from app.services.chat_dispatch import dispatch_answer, dispatch_stream
+from app.services.demo_guard import enforce_chat_limits
 from app.services.retrieval.rag_service import RAGService
 
-router = APIRouter(prefix="/chat", tags=["chat"])
+router = APIRouter(prefix="/chat", tags=["chat"], dependencies=[Depends(enforce_chat_limits)])
 
 
 def _get_rag_service(request: Request) -> RAGService:
@@ -23,9 +25,9 @@ async def chat_sync(
     payload: ChatRequest,
     request: Request,
 ) -> ChatResponse:
-    if payload.mode == "agent":
-        return await _get_agent_runner(request).answer(payload)
-    return await _get_rag_service(request).answer(payload)
+    return await dispatch_answer(
+        payload, rag=_get_rag_service(request), agent=_get_agent_runner(request)
+    )
 
 
 @router.post("/stream")
@@ -33,10 +35,8 @@ async def chat_stream(
     payload: ChatRequest,
     request: Request,
 ) -> StreamingResponse:
-    stream = (
-        _get_agent_runner(request).stream_answer(payload)
-        if payload.mode == "agent"
-        else _get_rag_service(request).stream_answer(payload)
+    stream = dispatch_stream(
+        payload, rag=_get_rag_service(request), agent=_get_agent_runner(request)
     )
     return StreamingResponse(
         stream,

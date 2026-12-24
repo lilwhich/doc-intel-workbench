@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 
 import jieba
@@ -23,7 +24,10 @@ _MULTI_SPACE_RE = re.compile(r"\s+")
 _ISO_DATE_RE = re.compile(r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b")
 _CN_DATE_RE = re.compile(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]")
 _PERCENT_RE = re.compile(r"\d+(?:\.\d+)?%")
-_CODE_TOKEN_RE = re.compile(r"\b[A-Za-z]{1,6}[-_/][A-Za-z0-9\-_/]*\d+[A-Za-z0-9\-_/]*\b")
+_CODE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]{1,6}[-_/][A-Za-z0-9\-_/]*\d+[A-Za-z0-9\-_/]*(?![A-Za-z0-9])"
+)
+_CLAUSE_REF_RE = re.compile(r"(?:条款|第)\s*(\d+(?:\.\d+)+)\s*条?")
 _NUMERIC_LITERAL_RE = re.compile(
     r"(?<![A-Za-z0-9])(\d+(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{2,})(?:\s*(亿元|万元|元))?"
 )
@@ -91,11 +95,112 @@ def _normalize_source_for_numeric_check(raw_content: str) -> str:
     return no_commas
 
 
+_UNIT_FACTOR: dict[str, Decimal] = {
+    "亿元": Decimal("100000000"),
+    "亿": Decimal("100000000"),
+    "万元": Decimal("10000"),
+    "万": Decimal("10000"),
+    "元": Decimal("1"),
+    "%": Decimal("0.01"),
+}
+_SOURCE_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(亿元|万元|亿|万|元|%)?")
+
+
+def _safe_decimal(raw: str) -> Decimal | None:
+    try:
+        value = Decimal(raw.replace(",", ""))
+    except (InvalidOperation, ValueError):
+        return None
+    return value if value.is_finite() else None
+
+
+def prepare_tool_derived_numbers(
+    raw_values: Iterable[object] | None,
+) -> tuple[list[Decimal], set[str]]:
+    """
+    将当次 Trace 中 safe_calc / sql_results 的真实返回值标准化为 Decimal 基准值与编号集合。
+    同时保留 v、v/100（百分数展示口径）及其绝对值（兼容“下降 7.92%”口径）。
+    """
+    numbers: list[Decimal] = []
+    codes: set[str] = set()
+    for item in raw_values or ():
+        if item is None or isinstance(item, bool):
+            continue
+        if isinstance(item, str):
+            norm = unicodedata.normalize("NFKC", item).strip()
+            for code_m in _CODE_TOKEN_RE.finditer(norm):
+                codes.add(code_m.group(0).lower())
+            for m in _SOURCE_NUMBER_RE.finditer(norm.replace(",", "")):
+                dec = _safe_decimal(m.group(1))
+                if dec is not None:
+                    numbers.append(dec * _UNIT_FACTOR.get(m.group(2) or "", Decimal(1)))
+            continue
+        dec = _safe_decimal(str(item))
+        if dec is not None:
+            numbers.append(dec)
+    expanded: list[Decimal] = []
+    for n in numbers:
+        for v in (n, n / Decimal(100)):
+            expanded.append(v)
+            expanded.append(abs(v))
+    return list(dict.fromkeys(expanded)), codes
+
+
+def _claim_base_and_tolerance(raw_num: str, unit: str) -> tuple[Decimal, Decimal] | None:
+    """金额/百分比 -> (基准值, 容差)。容差仅为所写精度的半个末位（确定性四舍五入口径）。"""
+    plain = raw_num.replace(",", "")
+    dec = _safe_decimal(plain)
+    if dec is None:
+        return None
+    factor = _UNIT_FACTOR.get(unit, Decimal(1))
+    decimals = len(plain.split(".")[1]) if "." in plain else 0
+    has_precision_marker = bool(decimals or unit or "," in raw_num)
+    tol = (
+        Decimal("0.5") * (Decimal(10) ** -decimals) * factor if has_precision_marker else Decimal(0)
+    )
+    return dec * factor, tol
+
+
+def _within(base: Decimal, tol: Decimal, candidates: Iterable[Decimal]) -> bool:
+    for cand in candidates:
+        diff = abs(base - cand)
+        if diff == 0 or diff < tol:
+            return True
+    return False
+
+
+def _source_base_values(norm_source: str) -> list[Decimal]:
+    """
+    原文数值全集（含单位标注）。
+    仅当原文显式出现“万元”/“亿元”单位口径时，才为无单位表格数值补充相应倍率，
+    严禁在纯“元”文本上无条件放大 10,000 倍，守住反幻觉红线。
+    """
+    has_wan_context = "万元" in norm_source
+    has_yi_context = "亿元" in norm_source
+    values: list[Decimal] = []
+    for m in _SOURCE_NUMBER_RE.finditer(norm_source):
+        dec = _safe_decimal(m.group(1))
+        if dec is None:
+            continue
+        unit = m.group(2) or ""
+        if unit:
+            values.append(dec * _UNIT_FACTOR[unit])
+        else:
+            values.append(dec)
+            if has_wan_context:
+                values.append(dec * Decimal(10000))
+            if has_yi_context:
+                values.append(dec * Decimal(100000000))
+    return values
+
+
 def _check_numeric_anchoring(
     claim_sentence: str,
     combined_raw_content: str,
     *,
     metadata_year_text: str = "",
+    tool_numbers: list[Decimal] | None = None,
+    tool_codes: set[str] | None = None,
 ) -> tuple[bool, str | None]:
     """
     关键数字硬核验：
@@ -105,11 +210,14 @@ def _check_numeric_anchoring(
     norm_claim = unicodedata.normalize("NFKC", claim_sentence)
     norm_source = _normalize_source_for_numeric_check(combined_raw_content)
     compact_source = re.sub(r"\s+", "", norm_source)
+    source_values = _source_base_values(norm_source)
+    tool_vals = tool_numbers or []
+    tool_code_set = tool_codes or set()
 
     # 1. 字母数字编码（如 HT-2026-001）
     for code_m in _CODE_TOKEN_RE.finditer(norm_claim):
         code = code_m.group(0).lower()
-        if code not in compact_source.lower():
+        if code not in compact_source.lower() and code not in tool_code_set:
             return False, f"编号 {code_m.group(0)} 未在引用原文中出现"
 
     # 2. 完整日期核验（ISO 与中文日期）
@@ -160,15 +268,30 @@ def _check_numeric_anchoring(
             except InvalidOperation:
                 ratio_variants = set()
             if not any(v in compact_source for v in ratio_variants):
+                bt = _claim_base_and_tolerance(num_part, "%")
+                if bt is not None and (
+                    _within(bt[0], bt[1], source_values) or _within(bt[0], bt[1], tool_vals)
+                ):
+                    continue
                 return False, f"百分比 {pct} 未在引用原文中出现"
 
     # 4. 金额与核心数值核验
     source_has_four_digit_year = bool(re.search(r"\b(?:19|20)\d{2}\b", norm_source))
-    # 剔除已核验的日期与百分比片段后再扫一般数值，避免重复误报
+    # 剔除已核验的日期、百分比、编码；条款号（如“条款3.1”）仅在原文或章节标题命中时放行
     masked_claim = _ISO_DATE_RE.sub(" ", norm_claim)
     masked_claim = _CN_DATE_RE.sub(" ", masked_claim)
     masked_claim = _PERCENT_RE.sub(" ", masked_claim)
     masked_claim = _CODE_TOKEN_RE.sub(" ", masked_claim)
+
+    def _check_clause_ref(m: re.Match[str]) -> str:
+        clause_no = m.group(1)
+        if _contains_number(compact_source, clause_no) or (
+            metadata_year_text and _contains_number(metadata_year_text, clause_no)
+        ):
+            return " "
+        return m.group(0)
+
+    masked_claim = _CLAUSE_REF_RE.sub(_check_clause_ref, masked_claim)
 
     for num_m in _NUMERIC_LITERAL_RE.finditer(masked_claim):
         raw_num = num_m.group(1)
@@ -185,9 +308,20 @@ def _check_numeric_anchoring(
 
         if _number_matches_source(plain, unit, compact_source):
             continue
+        bt = _claim_base_and_tolerance(raw_num, unit)
+        if bt is not None and (
+            _within(bt[0], bt[1], source_values) or _within(bt[0], bt[1], tool_vals)
+        ):
+            continue
         return False, f"关键数值 {raw_num}{unit} 未在引用原文中锚定"
 
     return True, None
+
+
+def _contains_number(compact_source: str, cand: str) -> bool:
+    """数字边界匹配：禁止把 128 误当作 1285000 的子串（防止“数字片段”假锚定）。"""
+    pattern = r"(?<![\d.])" + re.escape(cand) + r"(?!\d)(?!\.\d)"
+    return re.search(pattern, compact_source) is not None
 
 
 def _number_matches_source(plain: str, unit: str, compact_source: str) -> bool:
@@ -215,7 +349,7 @@ def _number_matches_source(plain: str, unit: str, compact_source: str) -> bool:
     except InvalidOperation:
         pass
 
-    return any(cand and cand in compact_source for cand in candidates)
+    return any(cand and _contains_number(compact_source, cand) for cand in candidates)
 
 
 def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> float:
@@ -282,7 +416,9 @@ class CitationVerifier:
         evidences: list[RetrievedEvidence],
         is_refused: bool = False,
         refusal_layer: str | None = None,
+        tool_derived_numbers: Iterable[object] | None = None,
     ) -> CitationsSummary:
+        tool_numbers, tool_codes = prepare_tool_derived_numbers(tool_derived_numbers)
         if is_refused:
             return CitationsSummary(
                 citations=[],
@@ -348,6 +484,8 @@ class CitationVerifier:
                     claim_text,
                     combined_raw_content,
                     metadata_year_text=combined_meta_year_text,
+                    tool_numbers=tool_numbers,
+                    tool_codes=tool_codes,
                 )
                 # 2. 词面模糊锚定分（仅对原始 content）
                 score_single = _compute_sentence_grounding_score(claim_text, ev.content)

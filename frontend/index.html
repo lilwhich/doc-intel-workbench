@@ -75,8 +75,9 @@
               <div class="subbar-group">
                 <span class="subbar-label">模式</span>
                 <div class="mode-switch" role="radiogroup" aria-label="问答模式切换">
-                  <button type="button" class="mode-btn is-active" data-mode="agent" aria-checked="true">Agent 跨源</button>
-                  <button type="button" class="mode-btn" data-mode="rag" aria-checked="false">RAG 纯检索</button>
+                  <button type="button" class="mode-btn is-active" data-mode="auto" aria-checked="true" title="确定性规则路由：跨源/统计/计算走 Agent，其余走 RAG 快路径">Auto</button>
+                  <button type="button" class="mode-btn" data-mode="rag" aria-checked="false">RAG</button>
+                  <button type="button" class="mode-btn" data-mode="agent" aria-checked="false">Agent</button>
                 </div>
               </div>
 

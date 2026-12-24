@@ -237,3 +237,13 @@ def test_nginx_conf_disables_sse_buffering_and_sets_upload_limit() -> None:
     assert "proxy_http_version 1.1;" in nginx
     assert "proxy_set_header Connection '';" in nginx
     assert "proxy_read_timeout 120s;" in nginx
+
+
+def test_deploy_vps_script_validates_env_health_and_seeds_demo_corpus() -> None:
+    script = (PROJECT_ROOT / "deploy" / "deploy-vps.sh").read_text(encoding="utf-8")
+    assert script.startswith("#!/usr/bin/env bash")
+    assert "set -euo pipefail" in script
+    assert "docker compose up -d --build" in script
+    assert "/health" in script
+    assert "scripts.seed_demo_corpus" in script
+    assert "DEMO_MODE" in script

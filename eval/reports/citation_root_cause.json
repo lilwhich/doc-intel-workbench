@@ -1,0 +1,289 @@
+{
+  "source_report": "eval/reports/ablation_report.json",
+  "variants": {
+    "v3": {
+      "label": "V3: Full M2 RAG (+Rerank+DualGate+CiteVerify)",
+      "citation_verified_rate": 0.6923,
+      "verified_citations_total": 27,
+      "dropped_citations_total": 12,
+      "uncited_rate": 0.3077,
+      "affected_records": 11,
+      "record_counts": {
+        "U": 1,
+        "C": 6,
+        "B": 1,
+        "A": 3
+      },
+      "dropped_citation_counts": {
+        "U": 0,
+        "C": 6,
+        "B": 2,
+        "A": 4
+      },
+      "samples": [
+        {
+          "id": "L1-03",
+          "layer": "L1",
+          "route_type": "ERROR",
+          "verified_count": 0,
+          "dropped_count": 0,
+          "uncited_answer": true,
+          "category": "U",
+          "detail": "上游 API 报错（Gemini 生成请求重试后仍失败（HTTP 429）），未生成回答"
+        },
+        {
+          "id": "L1-13",
+          "layer": "L1",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "C",
+          "detail": "PG Trace 实证：NUMERIC_MISMATCH_IN_SOURCE: 关键数值 3.1 未在引用原文中锚定（受影响章节：第三章 国内差旅住宿与交通报销标准 / 3.1 国内因公出差住宿费实行按城市等级与职级分档限额报销（单位：元/人/晚，超）"
+        },
+        {
+          "id": "L1-16",
+          "layer": "L1",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "C",
+          "detail": "PG Trace 实证：LOW_SOURCE_GROUNDING(0.185<0.550)（受影响章节：第三章 国内差旅住宿与交通报销标准 / 3.3 城际交通工具标准：普通员工及经理出差原则上乘坐高铁二等座或飞机经济舱；部）"
+        },
+        {
+          "id": "L1-18",
+          "layer": "L1",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "C",
+          "detail": "PG Trace 实证：LOW_SOURCE_GROUNDING(0.333<0.550)；LOW_SOURCE_GROUNDING(0.538<0.550)；NUMERIC_MISMATCH_IN_SOURCE: 百分比 6% 未在引用原文中出现（受影响章节：第四章 发票核验与报销时限 / 4.2 合同付款报销须同步关联已过审的合同编号、业务验收单以及对应法定税率（现代服务业6）"
+        },
+        {
+          "id": "L1-21",
+          "layer": "L1",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "C",
+          "detail": "条款 5.1 首行被 section_title 吞并 + _CODE_TOKEN_RE 遇中文前缀未匹配导致 0101 被误当普通数值拦截"
+        },
+        {
+          "id": "L2-23",
+          "layer": "L2",
+          "route_type": "RAG_ONLY",
+          "verified_count": 1,
+          "dropped_count": 1,
+          "uncited_answer": false,
+          "category": "C",
+          "detail": "切分错位：合同 HT-2026-0101 条款 3.1 首行（含 20% 与 257,000.00元）被误写入 section_title，未进入 content"
+        },
+        {
+          "id": "L3-08",
+          "layer": "L3",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 2,
+          "uncited_answer": true,
+          "category": "B",
+          "detail": "金额单位/精度等价换算误杀（原文 246,451.10万元 vs 回答 2,464,511,000元，或台账 4 位小数 vs 原文 2 位小数）"
+        },
+        {
+          "id": "L3-11",
+          "layer": "L3",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "A",
+          "detail": "台账查询值（sql_results）或算术派生结果（safe_calc，如 600×3=1,800、100×4=400、两分部营收之和/差额）混写进带 [C#] 陈述句导致数值锚定误杀"
+        },
+        {
+          "id": "L3-13",
+          "layer": "L3",
+          "route_type": "RAG_ONLY",
+          "verified_count": 2,
+          "dropped_count": 1,
+          "uncited_answer": false,
+          "category": "A",
+          "detail": "台账查询值（sql_results）或算术派生结果（safe_calc，如 600×3=1,800、100×4=400、两分部营收之和/差额）混写进带 [C#] 陈述句导致数值锚定误杀"
+        },
+        {
+          "id": "L3-16",
+          "layer": "L3",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 2,
+          "uncited_answer": true,
+          "category": "A",
+          "detail": "台账查询值（sql_results）或算术派生结果（safe_calc，如 600×3=1,800、100×4=400、两分部营收之和/差额）混写进带 [C#] 陈述句导致数值锚定误杀"
+        },
+        {
+          "id": "L3-18",
+          "layer": "L3",
+          "route_type": "RAG_ONLY",
+          "verified_count": 3,
+          "dropped_count": 1,
+          "uncited_answer": false,
+          "category": "C",
+          "detail": "切分错位：企业合同分级审批与差旅报销管理办法（2026修订版）.pdf 的条款 3.1 首行被误写入 section_title，未进入 content"
+        }
+      ]
+    },
+    "v4": {
+      "label": "V4: Full System (M2 + M3 Agent + SQL + Calc)",
+      "citation_verified_rate": 0.6,
+      "verified_citations_total": 27,
+      "dropped_citations_total": 18,
+      "uncited_rate": 0.2759,
+      "affected_records": 13,
+      "record_counts": {
+        "B": 1,
+        "C": 6,
+        "D": 2,
+        "A": 4
+      },
+      "dropped_citation_counts": {
+        "B": 1,
+        "C": 6,
+        "D": 6,
+        "A": 5
+      },
+      "samples": [
+        {
+          "id": "L1-03",
+          "layer": "L1",
+          "route_type": "RAG_ONLY",
+          "verified_count": 2,
+          "dropped_count": 1,
+          "uncited_answer": false,
+          "category": "B",
+          "detail": "金额单位/精度等价换算误杀（原文 246,451.10万元 vs 回答 2,464,511,000元，或台账 4 位小数 vs 原文 2 位小数）"
+        },
+        {
+          "id": "L1-16",
+          "layer": "L1",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "C",
+          "detail": "切分错位：企业合同分级审批与差旅报销管理办法（2026修订版）.pdf 的条款 3.3 首行被误写入 section_title，未进入 content"
+        },
+        {
+          "id": "L1-18",
+          "layer": "L1",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "C",
+          "detail": "切分错位：企业合同分级审批与差旅报销管理办法（2026修订版）.pdf 的条款 4.2 首行被误写入 section_title，未进入 content"
+        },
+        {
+          "id": "L2-01",
+          "layer": "L2",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "D",
+          "detail": "模型将表头“期初余额”自行补写为原文未载日期“2024年1月1日”并挂 [C1]（按反幻觉红线仍应拦截，需 Prompt 禁自补日期）"
+        },
+        {
+          "id": "L2-03",
+          "layer": "L2",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "C",
+          "detail": "跨块混写：资产负债表表头日期位于第 1 块，模型写入第 2 块存货句 [C2]"
+        },
+        {
+          "id": "L2-08",
+          "layer": "L2",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "C",
+          "detail": "导语冒号句（“…分别为 [C1]：”）挂角标触发 LOW_SOURCE_GROUNDING，按 cite_key 聚合规则导致同块后续正确数值句一并标为拦截"
+        },
+        {
+          "id": "L2-21",
+          "layer": "L2",
+          "route_type": "HYBRID_AGENT",
+          "verified_count": 1,
+          "dropped_count": 1,
+          "uncited_answer": false,
+          "category": "C",
+          "detail": "导语冒号句（“…分别为 [C1]：”）挂角标触发 LOW_SOURCE_GROUNDING，按 cite_key 聚合规则导致同块后续正确数值句一并标为拦截"
+        },
+        {
+          "id": "L2-23",
+          "layer": "L2",
+          "route_type": "HYBRID_AGENT",
+          "verified_count": 2,
+          "dropped_count": 1,
+          "uncited_answer": false,
+          "category": "C",
+          "detail": "切分错位：合同 HT-2026-0101 条款 3.1 首行（含 20% 与 257,000.00元）被误写入 section_title，未进入 content"
+        },
+        {
+          "id": "L3-01",
+          "layer": "L3",
+          "route_type": "HYBRID_AGENT",
+          "verified_count": 0,
+          "dropped_count": 1,
+          "uncited_answer": true,
+          "category": "A",
+          "detail": "台账查询值（sql_results）或算术派生结果（safe_calc，如 600×3=1,800、100×4=400、两分部营收之和/差额）混写进带 [C#] 陈述句导致数值锚定误杀"
+        },
+        {
+          "id": "L3-13",
+          "layer": "L3",
+          "route_type": "HYBRID_AGENT",
+          "verified_count": 1,
+          "dropped_count": 1,
+          "uncited_answer": false,
+          "category": "A",
+          "detail": "台账查询值（sql_results）或算术派生结果（safe_calc，如 600×3=1,800、100×4=400、两分部营收之和/差额）混写进带 [C#] 陈述句导致数值锚定误杀"
+        },
+        {
+          "id": "L3-16",
+          "layer": "L3",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 2,
+          "uncited_answer": true,
+          "category": "A",
+          "detail": "台账查询值（sql_results）或算术派生结果（safe_calc，如 600×3=1,800、100×4=400、两分部营收之和/差额）混写进带 [C#] 陈述句导致数值锚定误杀"
+        },
+        {
+          "id": "L3-18",
+          "layer": "L3",
+          "route_type": "HYBRID_AGENT",
+          "verified_count": 2,
+          "dropped_count": 1,
+          "uncited_answer": false,
+          "category": "A",
+          "detail": "台账查询值（sql_results）或算术派生结果（safe_calc，如 600×3=1,800、100×4=400、两分部营收之和/差额）混写进带 [C#] 陈述句导致数值锚定误杀"
+        },
+        {
+          "id": "L5-13",
+          "layer": "L5",
+          "route_type": "RAG_ONLY",
+          "verified_count": 0,
+          "dropped_count": 5,
+          "uncited_answer": true,
+          "category": "D",
+          "detail": "库内陷阱题未触发 Layer 2 拒答，强行拼接无关条款与原文未载门槛（1000万元）及 LaTeX 符号导致 5 处引用全拦"
+        }
+      ]
+    }
+  }
+}

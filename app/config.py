@@ -118,6 +118,12 @@ class Settings(BaseSettings):
     rag_answer_prompt_file: str = "rag_answer_v1.txt"
     rag_auto_index_on_extract: bool = True
 
+    # v1.1 公网演示防刷护栏（默认关闭，开启后启用单 IP 内存滑动窗口限流与删除保护）
+    demo_mode: bool = False
+    demo_chat_rpm_per_ip: int = Field(default=6, ge=1)
+    demo_chat_daily_per_ip: int = Field(default=40, ge=1)
+    demo_upload_daily_per_ip: int = Field(default=5, ge=1)
+
     # M3 受控跨源 Agent、SQL AST 护栏与 AST 计算器配置
     sql_guard_max_rows: int = Field(default=50, ge=1, le=500)
     sql_statement_timeout_ms: int = Field(default=3000, ge=100, le=30000)

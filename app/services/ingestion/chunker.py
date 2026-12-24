@@ -47,7 +47,7 @@ def detect_heading_level(block: ParsedBlock) -> int | None:
     if block.block_type != "text":
         return None
 
-    # 正文块仅在单行短标题形态下触发章节识别，避免把整段条款误判为标题
+    # 正文块仅在单行短标题形态下触发章节识别，避免把整段条款首行误判为标题
     if "\n" in text or len(text) > 50 or text.endswith(("。", "；", ";", "！", "!", "？", "?")):
         return None
     if _ARABIC_SUBHEADING_RE.match(text):
@@ -57,6 +57,14 @@ def detect_heading_level(block: ParsedBlock) -> int | None:
         return None
     for level, pattern in _HEADING_PATTERNS:
         if pattern.match(text):
+            # 对数字子条款（如 3.1 / 4.2 / 5.1）：含句内标点（：/，/；）或超 35 字视为条款正文，
+            # 严禁吞入 section_title 导致首行金额/税率/条件从原始 content 中丢失
+            if (
+                level >= 3
+                and re.match(r"^\d+\.\d+", text)
+                and (len(text) > 35 or any(p in text for p in ("：", ":", "，", ",", "；", ";")))
+            ):
+                return None
             return level
     return None
 

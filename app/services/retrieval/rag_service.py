@@ -56,6 +56,10 @@ def _build_citation_debug(summary: CitationsSummary) -> dict[str, Any]:
     }
 
 
+def _router_sql_debug(router_decision: dict[str, Any] | None) -> dict[str, Any]:
+    return {"router_decision": router_decision} if router_decision else {}
+
+
 class RAGService:
     """
     M2 问答编排服务：
@@ -97,6 +101,7 @@ class RAGService:
         enable_rerank: bool = True,
         enable_layer1_refusal: bool = True,
         enable_citation_verify: bool = True,
+        router_decision: dict[str, Any] | None = None,
     ) -> ChatResponse:
         """同步 JSON 问答入口（供评测脚本与集成测试调用，支持消融开关且默认全开）。"""
         trace_id = uuid.uuid4()
@@ -173,6 +178,7 @@ class RAGService:
                 citation_debug=_build_citation_debug(summary),
                 latency_ms=latency_ms,
                 token_usage=token_usage,
+                sql_debug=_router_sql_debug(router_decision),
             )
 
             return ChatResponse(
@@ -188,6 +194,7 @@ class RAGService:
                 latency_ms=latency_ms,
                 ttft_ms=ttft_ms,
                 token_usage=token_usage,
+                router_decision=router_decision,
             )
         except Exception as exc:
             latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
@@ -202,10 +209,16 @@ class RAGService:
                 citation_debug={"error": self._sanitize_error(exc)},
                 latency_ms=latency_ms,
                 token_usage=token_usage,
+                sql_debug=_router_sql_debug(router_decision),
             )
             raise
 
-    async def stream_answer(self, request: ChatRequest) -> AsyncIterator[str]:
+    async def stream_answer(
+        self,
+        request: ChatRequest,
+        *,
+        router_decision: dict[str, Any] | None = None,
+    ) -> AsyncIterator[str]:
         """
         分阶段 SSE 流式问答：
         正常序列：stage(retrieving) -> stage(reranking) -> stage(generating) -> delta* ->
@@ -257,6 +270,7 @@ class RAGService:
                     citation_debug=_build_citation_debug(summary),
                     latency_ms=latency_ms,
                     token_usage=token_usage,
+                    sql_debug=_router_sql_debug(router_decision),
                 )
 
                 yield format_sse_event("citations", summary.model_dump(mode="json"))
@@ -264,6 +278,7 @@ class RAGService:
                     "trace",
                     {
                         "trace_id": str(trace_id),
+                        "router_decision": router_decision,
                         "route_type": "REFUSED",
                         "latency_ms": latency_ms,
                         "ttft_ms": ttft_ms,
@@ -317,6 +332,7 @@ class RAGService:
                 citation_debug=_build_citation_debug(summary),
                 latency_ms=latency_ms,
                 token_usage=token_usage,
+                sql_debug=_router_sql_debug(router_decision),
             )
 
             yield format_sse_event("citations", summary.model_dump(mode="json"))
@@ -324,6 +340,7 @@ class RAGService:
                 "trace",
                 {
                     "trace_id": str(trace_id),
+                    "router_decision": router_decision,
                     "route_type": route_type,
                     "latency_ms": latency_ms,
                     "ttft_ms": ttft_ms,
@@ -343,6 +360,7 @@ class RAGService:
                 citation_debug={"error": safe_msg},
                 latency_ms=latency_ms,
                 token_usage=token_usage,
+                sql_debug=_router_sql_debug(router_decision),
             )
             yield format_sse_event(
                 "error",
@@ -363,6 +381,7 @@ class RAGService:
         citation_debug: dict[str, Any],
         latency_ms: int,
         token_usage: TokenUsage,
+        sql_debug: dict[str, Any] | None = None,
     ) -> None:
         async with self._session_factory() as session, session.begin():
             session.add(
@@ -371,7 +390,7 @@ class RAGService:
                     question=question,
                     route_type=route_type,
                     retrieval_debug=retrieval_debug,
-                    sql_debug={},
+                    sql_debug=sql_debug or {},
                     citation_debug=citation_debug,
                     latency_ms=latency_ms,
                     token_usage=token_usage.model_dump(),
@@ -388,6 +407,7 @@ class RAGService:
         citation_debug: dict[str, Any],
         latency_ms: int,
         token_usage: TokenUsage,
+        sql_debug: dict[str, Any] | None = None,
     ) -> None:
         try:
             await self._persist_trace(
@@ -398,6 +418,7 @@ class RAGService:
                 citation_debug=citation_debug,
                 latency_ms=latency_ms,
                 token_usage=token_usage,
+                sql_debug=sql_debug,
             )
         except Exception:
             logger.exception("Failed to persist error trace %s", trace_id)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -132,6 +133,18 @@ class _AgentRunState:
     all_doc_searches_refused: bool = True
     consecutive_sql_db_errors: int = 0
     final_answer: str = ""
+    router_decision: dict[str, Any] | None = None
+
+    def tool_derived_values(self) -> list[object]:
+        """当次 Trace 中 sql_results / safe_calc 的真实返回值（仅限真实工具输出）。"""
+        values: list[object] = []
+        for snap in self.sql_results:
+            for row in snap.rows:
+                values.extend(v for v in row.values() if v is not None)
+        for calc in self.calc_results:
+            if calc.get("ok"):
+                values.extend(v for v in (calc.get("result"), calc.get("formatted_percent")) if v)
+        return values
 
     def add_usage(self, usage: TokenUsage) -> None:
         self.token_usage = TokenUsage(
@@ -143,6 +156,7 @@ class _AgentRunState:
     def build_sql_debug(self) -> dict[str, Any]:
         return {
             "mode": "agent",
+            **({"router_decision": self.router_decision} if self.router_decision else {}),
             "steps_used": self.steps_used,
             "fuse_triggered": self.fuse_triggered,
             "tool_calls": [t.model_dump(mode="json") for t in self.tool_calls],
@@ -283,13 +297,13 @@ class AgentRunner:
                     truncated=sql_res.row_count >= self._sql_tool.max_rows,
                 )
                 state.sql_results.append(snapshot)
+                # 返回给模型的精简紧凑载荷：行用列序数组（省去逐行重复键名），不回显已知 SQL
                 resp_payload: dict[str, Any] = {
                     "ok": True,
-                    "sql": snapshot.sql,
                     "columns": snapshot.columns,
-                    "rows": snapshot.rows,
+                    "rows": [[row.get(c) for c in snapshot.columns] for row in snapshot.rows],
                     "row_count": snapshot.row_count,
-                    "truncated": snapshot.truncated,
+                    **({"truncated": True} if snapshot.truncated else {}),
                 }
             elif sql_res.blocked_by_guard:
                 status_str = "BLOCKED"
@@ -400,13 +414,15 @@ class AgentRunner:
             )
             state.tool_calls.append(trace_item)
             return (
-                {
-                    "ok": search_res.ok,
-                    "layer1_refused": search_res.layer1_refused,
-                    "top_rerank_score": search_res.top_rerank_score,
-                    "hit_count": len(search_res.evidences),
-                    "evidences_text": search_res.formatted_context,
-                },
+                (
+                    {
+                        "ok": search_res.ok,
+                        "layer1_refused": True,
+                        "message": search_res.formatted_context,
+                    }
+                    if search_res.layer1_refused
+                    else {"ok": search_res.ok, "evidences_text": search_res.formatted_context}
+                ),
                 trace_item,
             )
 
@@ -417,6 +433,7 @@ class AgentRunner:
             elapsed = max(0, int((time.perf_counter() - t0) * 1000))
             payload = to_tool_payload(calc_res)
             state.calc_results.append(payload)
+            model_payload = {k: v for k, v in payload.items() if k != "expression"}
 
             status_str = "SUCCESS" if calc_res.ok else "BLOCKED"
             summary = (
@@ -435,7 +452,7 @@ class AgentRunner:
                 blocked_by_guard=not calc_res.ok,
             )
             state.tool_calls.append(trace_item)
-            return payload, trace_item
+            return model_payload, trace_item
 
         # 未知工具名安全拒执行
         err_msg = f"安全拦截：不允许调用未注册工具 {name}"
@@ -450,6 +467,32 @@ class AgentRunner:
         )
         state.tool_calls.append(trace_item)
         return {"ok": False, "error": err_msg}, trace_item
+
+    async def _execute_tool_batch(
+        self,
+        *,
+        calls: list[ToolCallRequest],
+        step_num: int,
+        request: ChatRequest,
+        state: _AgentRunState,
+    ) -> list[tuple[dict[str, Any], ToolCallTraceItem]]:
+        """同一轮多个工具调用并行执行（如 sql_query + doc_search），保持结果与调用顺序一致。"""
+        if len(calls) == 1:
+            return [
+                await self._execute_single_tool(
+                    call=calls[0], step_num=step_num, request=request, state=state
+                )
+            ]
+        return list(
+            await asyncio.gather(
+                *(
+                    self._execute_single_tool(
+                        call=c, step_num=step_num, request=request, state=state
+                    )
+                    for c in calls
+                )
+            )
+        )
 
     async def _finalize_on_fuse(
         self,
@@ -557,6 +600,7 @@ class AgentRunner:
                 evidences=state.evidence_pool.all_evidences(),
                 is_refused=False,
                 refusal_layer=None,
+                tool_derived_numbers=state.tool_derived_values(),
             )
         else:
             summary = CitationsSummary(
@@ -572,9 +616,14 @@ class AgentRunner:
 
         return answer_text, route_type, summary
 
-    async def answer(self, request: ChatRequest) -> ChatResponse:
+    async def answer(
+        self,
+        request: ChatRequest,
+        *,
+        router_decision: dict[str, Any] | None = None,
+    ) -> ChatResponse:
         trace_id = uuid.uuid4()
-        state = _AgentRunState(start_ts=time.perf_counter())
+        state = _AgentRunState(start_ts=time.perf_counter(), router_decision=router_decision)
 
         try:
             system_instruction = self._build_system_instruction()
@@ -603,13 +652,15 @@ class AgentRunner:
 
                 state.steps_used += 1
                 response_parts: list[dict[str, Any]] = []
-                for call in turn.function_calls:
-                    resp_payload, _trace_item = await self._execute_single_tool(
-                        call=call,
-                        step_num=state.steps_used,
-                        request=request,
-                        state=state,
-                    )
+                batch = await self._execute_tool_batch(
+                    calls=list(turn.function_calls),
+                    step_num=state.steps_used,
+                    request=request,
+                    state=state,
+                )
+                for call, (resp_payload, _trace_item) in zip(
+                    turn.function_calls, batch, strict=True
+                ):
                     response_parts.append(
                         {
                             "functionResponse": {
@@ -669,6 +720,7 @@ class AgentRunner:
                 latency_ms=latency_ms,
                 ttft_ms=latency_ms,
                 token_usage=state.token_usage,
+                router_decision=router_decision,
             )
         except Exception as exc:
             latency_ms = max(0, int((time.perf_counter() - state.start_ts) * 1000))
@@ -685,14 +737,19 @@ class AgentRunner:
             )
             raise
 
-    async def stream_answer(self, request: ChatRequest) -> AsyncIterator[str]:
+    async def stream_answer(
+        self,
+        request: ChatRequest,
+        *,
+        router_decision: dict[str, Any] | None = None,
+    ) -> AsyncIterator[str]:
         """
         Agent 模式分阶段 SSE 协议：
         stage(planning) -> [stage(tool_calling) -> tool_call*]* -> stage(generating) ->
         delta* -> stage(verifying) -> citations -> trace -> done
         """
         trace_id = uuid.uuid4()
-        state = _AgentRunState(start_ts=time.perf_counter())
+        state = _AgentRunState(start_ts=time.perf_counter(), router_decision=router_decision)
 
         try:
             yield format_sse_event("stage", {"stage": "planning"})
@@ -723,13 +780,15 @@ class AgentRunner:
                 state.steps_used += 1
                 yield format_sse_event("stage", {"stage": "tool_calling"})
                 response_parts: list[dict[str, Any]] = []
-                for call in turn.function_calls:
-                    resp_payload, trace_item = await self._execute_single_tool(
-                        call=call,
-                        step_num=state.steps_used,
-                        request=request,
-                        state=state,
-                    )
+                batch = await self._execute_tool_batch(
+                    calls=list(turn.function_calls),
+                    step_num=state.steps_used,
+                    request=request,
+                    state=state,
+                )
+                for call, (resp_payload, trace_item) in zip(
+                    turn.function_calls, batch, strict=True
+                ):
                     yield format_sse_event(
                         "tool_call",
                         {
@@ -804,6 +863,7 @@ class AgentRunner:
                 {
                     "trace_id": str(trace_id),
                     "mode": "agent",
+                    "router_decision": router_decision,
                     "route_type": route_type,
                     "steps_used": state.steps_used,
                     "fuse_triggered": state.fuse_triggered,

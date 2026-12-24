@@ -38,35 +38,35 @@ const STAGE_LABELS = {
 const PRESET_QUESTIONS = [
   {
     label: "跨源：台账+占比+分部依据",
-    mode: "agent",
+    mode: "auto",
     question:
       "查台账里 2024 年食品业和电商业的营业收入，用计算器算一下食品业营收占比，再查原文说明这两大报告分部的划分依据",
   },
   {
     label: "审计意见与机构溯源",
-    mode: "rag",
+    mode: "auto",
     question: "南方黑芝麻 2024 年年报的审计机构和审计意见类型是什么？",
   },
   {
     label: "分部营收表格核对",
-    mode: "rag",
+    mode: "auto",
     question: "2024 年食品业和电商业的营业收入分别是多少？",
   },
   {
     label: "库外拒答（差旅标准）",
-    mode: "rag",
+    mode: "auto",
     question: "公司员工去一线城市出差的住宿报销标准是多少？",
   },
   {
     label: "库内陷阱拒答（广东省）",
-    mode: "rag",
+    mode: "auto",
     question: "南方黑芝麻 2024 年在广东省的营业收入具体是多少？",
   },
 ];
 
 const state = {
   activeView: "chat",
-  chatMode: "agent",
+  chatMode: "auto",
   isStreaming: false,
   abortController: null,
   documents: [],
@@ -192,7 +192,7 @@ function renderPresets() {
 }
 
 function setChatMode(mode) {
-  state.chatMode = mode === "rag" ? "rag" : "agent";
+  state.chatMode = mode === "rag" || mode === "agent" ? mode : "auto";
   for (const btn of document.querySelectorAll(".mode-btn")) {
     const active = btn.dataset.mode === state.chatMode;
     btn.classList.toggle("is-active", active);
@@ -567,6 +567,16 @@ function renderTurnFooter(turn, citationsPayload, tracePayload) {
     left.appendChild(
       el("span", {
         text: `引用 ${citationsPayload.verified_count || 0}通/${citationsPayload.dropped_count || 0}拦`,
+      })
+    );
+  }
+  const routerDecision = tracePayload && tracePayload.router_decision;
+  if (routerDecision && routerDecision.path) {
+    left.appendChild(
+      el("span", {
+        className: "status-badge",
+        title: routerDecision.reason || "",
+        text: routerDecision.path === "slow" ? "路由:慢路径 Agent" : "路由:快路径 RAG",
       })
     );
   }
