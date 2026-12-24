@@ -53,6 +53,13 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-doc_intel}
       CHROMA_PERSIST_DIR: /app/data/chroma
       UPLOAD_DIR: /app/data/uploads
+      DEMO_MODE: ${DEMO_MODE:-false}
+      DEMO_CHAT_RPM_PER_IP: ${DEMO_CHAT_RPM_PER_IP:-6}
+      DEMO_CHAT_DAILY_PER_IP: ${DEMO_CHAT_DAILY_PER_IP:-40}
+      DEMO_UPLOAD_DAILY_PER_IP: ${DEMO_UPLOAD_DAILY_PER_IP:-5}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,postgres,dashscope.aliyuncs.com}
     # 架构约束：强制 --workers 1
     # 原因：当前 BM25 为进程内内存索引，单 Worker + 全异步 FastAPI 既能把常驻内存压低在 <350MB，
     # 又能彻底避免多 Worker 间复核热同步 / 建索引 / 删除导致的状态漂移。

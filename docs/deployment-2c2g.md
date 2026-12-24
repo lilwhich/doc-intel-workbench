@@ -49,6 +49,8 @@
 | `DEMO_CHAT_RPM_PER_IP` | 单 IP 每分钟对话限流（仅 `DEMO_MODE=true` 生效） | `6` |
 | `DEMO_CHAT_DAILY_PER_IP` | 单 IP 每日对话限流（仅 `DEMO_MODE=true` 生效） | `40` |
 | `DEMO_UPLOAD_DAILY_PER_IP` | 单 IP 每日上传/重试/建索引限流（仅 `DEMO_MODE=true` 生效） | `5` |
+| `HTTPS_PROXY` *(可选)* | 国内云主机访问 Gemini API 的出站代理地址（海外主机留空） | `http://host.docker.internal:7890` |
+| `NO_PROXY` *(可选)* | 不走代理直连列表（保障本地 PG 与阿里云百炼直连低延迟） | `localhost,127.0.0.1,postgres,dashscope.aliyuncs.com` |
 
 > **公网演示防刷护栏说明（`DEMO_MODE=true`）**：
 > 开启后生效三道内存滑动窗口护栏（与单 Worker 架构一致）：① `/api/v1/chat` 与 `/api/v1/chat/stream` 单 IP 每分钟/每日限频，超限返回 HTTP `429` 与友好提示；② `/api/v1/documents/upload`、`/{doc_id}/retry`、`/{doc_id}/index` 单 IP 每日限频防刷；③ 禁止公网 `DELETE /api/v1/documents/{doc_id}` 删除预置演示文档（统一返回 HTTP `403`）。默认 `false` 不影响本地开发与 CI。

@@ -225,6 +225,15 @@ def test_docker_compose_enforces_2c2g_memory_limits_and_single_worker() -> None:
     assert "python -m app.db.migrate" in compose
     assert "--workers 1" in compose
     assert "./deploy/nginx.conf" in compose
+    for env_key in (
+        "DEMO_MODE",
+        "DEMO_CHAT_RPM_PER_IP",
+        "DEMO_CHAT_DAILY_PER_IP",
+        "DEMO_UPLOAD_DAILY_PER_IP",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+    ):
+        assert env_key in compose, f"docker-compose.yml 缺少透传环境变量 {env_key}"
 
 
 def test_nginx_conf_disables_sse_buffering_and_sets_upload_limit() -> None:
