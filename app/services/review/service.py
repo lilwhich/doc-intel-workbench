@@ -202,17 +202,46 @@ class ReviewService:
             lineage_logs=[LineageLogItem.model_validate(r) for r in lineage_rows],
         )
 
+    async def _lock_parent_doc_and_review(
+        self,
+        session: AsyncSession,
+        review_id: uuid.UUID,
+    ) -> ReviewQueueItem:
+        """
+        先锁定父 documents 行（SELECT ... FOR UPDATE），再锁定目标 review_queue 行：
+        - 保证同一文档下的并发复核事务按固定父->子顺序串行收敛，杜绝最后两条并发复核
+          各自看到 remaining=1 而把文档永久卡死在 NEEDS_REVIEW；
+        - 同时避免同一 review_id 并发重复提交或死锁。
+        """
+        doc_id = (
+            await session.execute(
+                select(ReviewQueueItem.doc_id).where(ReviewQueueItem.id == review_id)
+            )
+        ).scalar_one_or_none()
+        if doc_id is None:
+            raise NotFoundError(f"复核项不存在：{review_id}")
+
+        await session.execute(
+            select(Document.id).where(Document.id == doc_id).with_for_update()
+        )
+        review = (
+            await session.execute(
+                select(ReviewQueueItem)
+                .where(ReviewQueueItem.id == review_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if review is None:
+            raise NotFoundError(f"复核项不存在：{review_id}")
+        return review
+
     async def resolve_review(
         self,
         session: AsyncSession,
         review_id: uuid.UUID,
         payload: ReviewResolveRequest,
     ) -> ReviewActionResponse:
-        review = (
-            await session.execute(select(ReviewQueueItem).where(ReviewQueueItem.id == review_id))
-        ).scalar_one_or_none()
-        if review is None:
-            raise NotFoundError(f"复核项不存在：{review_id}")
+        review = await self._lock_parent_doc_and_review(session, review_id)
         if review.status != "OPEN":
             raise ConflictError(
                 f"复核项当前状态为 {review.status}，仅允许处理 OPEN 状态的复核项"
@@ -350,8 +379,6 @@ class ReviewService:
             current_ledger_status=ledger_review_status,
         )
         await session.commit()
-        await session.refresh(review)
-        await session.refresh(audit)
 
         if remaining_doc_open == 0 and self._post_review_sync_hook is not None:
             try:
@@ -362,6 +389,15 @@ class ReviewService:
                     review.doc_id,
                     audit.id,
                 )
+
+        # 热同步完成后再刷新 review / audit / document_status，确保接口返回真实状态
+        await session.refresh(review)
+        await session.refresh(audit)
+        latest_doc_status = (
+            await session.execute(select(Document.status).where(Document.id == review.doc_id))
+        ).scalar_one_or_none()
+        if latest_doc_status is not None:
+            doc_status = latest_doc_status
 
         return ReviewActionResponse(
             review=ReviewQueueSummary.model_validate(review),
@@ -377,11 +413,7 @@ class ReviewService:
         review_id: uuid.UUID,
         payload: ReviewRejectRequest,
     ) -> ReviewActionResponse:
-        review = (
-            await session.execute(select(ReviewQueueItem).where(ReviewQueueItem.id == review_id))
-        ).scalar_one_or_none()
-        if review is None:
-            raise NotFoundError(f"复核项不存在：{review_id}")
+        review = await self._lock_parent_doc_and_review(session, review_id)
         if review.status != "OPEN":
             raise ConflictError(
                 f"复核项当前状态为 {review.status}，仅允许驳回 OPEN 状态的复核项"
@@ -462,8 +494,6 @@ class ReviewService:
             current_ledger_status=ledger_review_status,
         )
         await session.commit()
-        await session.refresh(review)
-        await session.refresh(audit)
 
         if remaining_doc_open == 0 and self._post_review_sync_hook is not None:
             try:
@@ -474,6 +504,14 @@ class ReviewService:
                     review.doc_id,
                     audit.id,
                 )
+
+        await session.refresh(review)
+        await session.refresh(audit)
+        latest_doc_status = (
+            await session.execute(select(Document.status).where(Document.id == review.doc_id))
+        ).scalar_one_or_none()
+        if latest_doc_status is not None:
+            doc_status = latest_doc_status
 
         return ReviewActionResponse(
             review=ReviewQueueSummary.model_validate(review),

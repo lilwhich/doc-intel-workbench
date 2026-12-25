@@ -12,8 +12,9 @@ from app.services.agent.llm_tools_client import (
 )
 from app.services.agent.runner import AGENT_TOOL_DECLARATIONS, AgentRunner
 from app.services.agent.sql_tool import (
+    ALLOWED_ANONYMOUS_SQL_FUNCTIONS,
+    ALLOWED_SQL_FUNCTIONS,
     ALLOWED_SQL_TABLES,
-    FORBIDDEN_SQL_FUNCTIONS,
     SafeSQLTool,
     SQLAttemptRecord,
     SQLGuardResult,
@@ -22,8 +23,9 @@ from app.services.agent.sql_tool import (
 
 __all__ = [
     "AGENT_TOOL_DECLARATIONS",
+    "ALLOWED_ANONYMOUS_SQL_FUNCTIONS",
+    "ALLOWED_SQL_FUNCTIONS",
     "ALLOWED_SQL_TABLES",
-    "FORBIDDEN_SQL_FUNCTIONS",
     "AgentRunner",
     "AgentTurnResponse",
     "CalcToolResult",

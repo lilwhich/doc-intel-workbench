@@ -20,16 +20,46 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；\n])")
 _PIPE_OR_SPACE_RE = re.compile(r"[|\t\r\n]+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
-# 关键数值提取：完整日期、百分比、含小数/千分位/单位金额、字母数字编码
+# 关键数值提取：完整日期、百分比、含小数/千分位/一位数/单位金额、字母数字编码、中文常见数值
 _ISO_DATE_RE = re.compile(r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b")
 _CN_DATE_RE = re.compile(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]")
-_PERCENT_RE = re.compile(r"\d+(?:\.\d+)?%")
+_PERCENT_RE = re.compile(r"(?<![A-Za-z0-9.])([+-])?(\d+(?:\.\d+)?)%")
 _CODE_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z]{1,6}[-_/][A-Za-z0-9\-_/]*\d+[A-Za-z0-9\-_/]*(?![A-Za-z0-9])"
 )
 _CLAUSE_REF_RE = re.compile(r"(?:条款|第)\s*(\d+(?:\.\d+)+)\s*条?")
+_LEADING_LIST_MARKER_RE = re.compile(r"^\s*(?:\d+[.、)）]|[（(]\d+[)）])\s*")
 _NUMERIC_LITERAL_RE = re.compile(
-    r"(?<![A-Za-z0-9])(\d+(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d{2,})(?:\s*(亿元|万元|元))?"
+    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)(?:\s*(亿元|万元|亿|万|元))?"
+)
+_CN_PERCENT_RE = re.compile(r"百分之([零一二两三四五六七八九十百千点]+)")
+_CN_PERMILLE_RE = re.compile(r"千分之([零一二两三四五六七八九十百千点]+)")
+_CN_NUMERIC_RE = re.compile(
+    r"(?<![一二两三四五六七八九十百千零第])"
+    r"([零一二两三四五六七八九十百千]+(?:点[零一二三四五六七八九]+)?)"
+    r"\s*(亿元|万元|亿|万|元|年(?!度|内|初|底|末|中|报|份|来)|个月|天|日|晚|小时|倍|成|折)"
+)
+_NEG_DIR_RE = re.compile(
+    r"(?:下降|减少|降低|下滑|下跌|缩减|萎缩|亏损|负增长|降幅|跌幅|净流出|负)(?:约|了|达|为|至)?\s*$"
+)
+_POS_DIR_RE = re.compile(
+    r"(?:上升|增加|增长|提高|上涨|扩大|盈利|正增长|增幅|涨幅|净流入)(?:约|了|达|为|至)?\s*$"
+)
+_NEG_DIR_ANY_RE = re.compile(r"下降|减少|降低|下滑|下跌|缩减|萎缩|亏损|负增长|降幅|跌幅|净流出")
+_POS_DIR_ANY_RE = re.compile(r"上升|增加|增长|提高|上涨|扩大|盈利|正增长|增幅|涨幅|净流入")
+_NON_MONETARY_SUFFIX_RE = re.compile(
+    r"^(?:条|款|项|章|节|页|号|年|月|日|天|晚|小时|分钟|秒|份|个|家|人|名|次|倍|位|级|类)"
+)
+_TABLE_WAN_CONTEXT_RE = re.compile(
+    r"(?:单位\s*[:：]\s*(?:人民币\s*)?万元|[（(]\s*(?:单位\s*[:：]\s*)?万元\s*[)）])"
+)
+_TABLE_YI_CONTEXT_RE = re.compile(
+    r"(?:单位\s*[:：]\s*(?:人民币\s*)?亿元|[（(]\s*(?:单位\s*[:：]\s*)?亿元\s*[)）])"
+)
+_PURE_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\d+\.\d+)$")
+_PURE_PERCENT_STR_RE = re.compile(r"^([+-]?)(\d+(?:\.\d+)?)%$")
+_UUID_STR_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 
 _STOP_TOKENS = frozenset(
@@ -103,7 +133,74 @@ _UNIT_FACTOR: dict[str, Decimal] = {
     "元": Decimal("1"),
     "%": Decimal("0.01"),
 }
-_SOURCE_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(亿元|万元|亿|万|元|%)?")
+_SOURCE_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:\.\d+)?)\s*(亿元|万元|亿|万|元|%)?"
+)
+
+_CN_DIGITS: dict[str, int] = {
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_CN_UNITS: dict[str, int] = {"十": 10, "百": 100, "千": 1000}
+
+
+def _parse_cn_number(text: str) -> Decimal | None:
+    """将常见中文数字（零~九千九百九十九，含“点”小数）确定性转为 Decimal。"""
+    if not text:
+        return None
+    if "点" in text:
+        int_part, frac_part = text.split("点", 1)
+        if not frac_part or any(ch not in _CN_DIGITS for ch in frac_part):
+            return None
+        int_val = _parse_cn_number(int_part) if int_part else Decimal(0)
+        if int_val is None:
+            return None
+        frac_str = "".join(str(_CN_DIGITS[ch]) for ch in frac_part)
+        return _safe_decimal(f"{int(int_val)}.{frac_str}")
+
+    total = 0
+    section = 0
+    for ch in text:
+        if ch in _CN_DIGITS:
+            section = _CN_DIGITS[ch]
+        elif ch in _CN_UNITS:
+            unit = _CN_UNITS[ch]
+            if section == 0 and unit == 10 and total == 0:
+                section = 1
+            total += section * unit
+            section = 0
+        else:
+            return None
+    total += section
+    return Decimal(total)
+
+
+def _infer_sign_from_context(
+    text: str, start_idx: int, explicit_sign: str | None
+) -> tuple[int, bool]:
+    """返回 (sign, is_explicit_or_directional_negative_from_word)。
+    - 显式 '-' -> (-1, False)
+    - 显式 '+' -> (1, False)
+    - 前文紧邻负向涨跌词（如“下降/减少/亏损”）-> (-1, True)
+    - 其余 -> (1, False)
+    """
+    if explicit_sign == "-":
+        return -1, False
+    if explicit_sign == "+":
+        return 1, False
+    prefix = text[max(0, start_idx - 10) : start_idx]
+    if _NEG_DIR_RE.search(prefix):
+        return -1, True
+    return 1, False
 
 
 def _safe_decimal(raw: str) -> Decimal | None:
@@ -118,80 +215,219 @@ def prepare_tool_derived_numbers(
     raw_values: Iterable[object] | None,
 ) -> tuple[list[Decimal], set[str]]:
     """
-    将当次 Trace 中 safe_calc / sql_results 的真实返回值标准化为 Decimal 基准值与编号集合。
-    同时保留 v、v/100（百分数展示口径）及其绝对值（兼容“下降 7.92%”口径）。
+    将当次 Trace 中 safe_calc / sql_results 的真实返回值标准化为带符号 Decimal 与编号集合：
+    - 严禁对任意字符串/UUID/ID 跑正则抽数；
+    - 严禁对普通数值无条件派生 v/100；
+    - 保留真实正负号，不再无条件抹除符号。
     """
     numbers: list[Decimal] = []
     codes: set[str] = set()
     for item in raw_values or ():
         if item is None or isinstance(item, bool):
             continue
+        if isinstance(item, (int, float, Decimal)):
+            dec = _safe_decimal(str(item))
+            if dec is not None:
+                numbers.append(dec)
+            continue
         if isinstance(item, str):
             norm = unicodedata.normalize("NFKC", item).strip()
-            for code_m in _CODE_TOKEN_RE.finditer(norm):
-                codes.add(code_m.group(0).lower())
-            for m in _SOURCE_NUMBER_RE.finditer(norm.replace(",", "")):
-                dec = _safe_decimal(m.group(1))
+            if not norm or _UUID_STR_RE.fullmatch(norm):
+                continue
+            pct_m = _PURE_PERCENT_STR_RE.fullmatch(norm)
+            if pct_m:
+                dec = _safe_decimal(f"{pct_m.group(1)}{pct_m.group(2)}")
                 if dec is not None:
-                    numbers.append(dec * _UNIT_FACTOR.get(m.group(2) or "", Decimal(1)))
-            continue
-        dec = _safe_decimal(str(item))
-        if dec is not None:
-            numbers.append(dec)
-    expanded: list[Decimal] = []
-    for n in numbers:
-        for v in (n, n / Decimal(100)):
-            expanded.append(v)
-            expanded.append(abs(v))
-    return list(dict.fromkeys(expanded)), codes
+                    numbers.append(dec / Decimal(100))
+                continue
+            if _PURE_NUMERIC_STR_RE.fullmatch(norm):
+                dec = _safe_decimal(norm)
+                if dec is not None:
+                    numbers.append(dec)
+                continue
+            if _CODE_TOKEN_RE.fullmatch(norm):
+                codes.add(norm.lower())
+    return list(dict.fromkeys(numbers)), codes
 
 
-def _claim_base_and_tolerance(raw_num: str, unit: str) -> tuple[Decimal, Decimal] | None:
-    """金额/百分比 -> (基准值, 容差)。容差仅为所写精度的半个末位（确定性四舍五入口径）。"""
-    plain = raw_num.replace(",", "")
+def _claim_base_and_tolerance(
+    raw_num: str,
+    unit: str,
+    *,
+    sign: int = 1,
+) -> tuple[Decimal, Decimal] | None:
+    """金额/百分比 -> (带符号基准值, 严格容差)。
+    - 零值（如 0亿元 / 0.00万元）或无小数位整数金额（如 1亿元 / 128万元）容差强制为 0；
+    - 仅带小数位且非零数值允许半个末位四舍五入容差，并对金额单位叠加 5% 相对上限。
+    """
+    plain = raw_num.replace(",", "").lstrip("+-")
     dec = _safe_decimal(plain)
     if dec is None:
         return None
     factor = _UNIT_FACTOR.get(unit, Decimal(1))
+    base = Decimal(sign) * dec * factor
     decimals = len(plain.split(".")[1]) if "." in plain else 0
-    has_precision_marker = bool(decimals or unit or "," in raw_num)
-    tol = (
-        Decimal("0.5") * (Decimal(10) ** -decimals) * factor if has_precision_marker else Decimal(0)
-    )
-    return dec * factor, tol
+    if dec == 0 or decimals == 0:
+        tol = Decimal(0)
+    else:
+        half_ulp = Decimal("0.5") * (Decimal(10) ** -decimals) * factor
+        tol = half_ulp if unit == "%" else min(half_ulp, abs(base) * Decimal("0.05"))
+    return base, tol
 
 
 def _within(base: Decimal, tol: Decimal, candidates: Iterable[Decimal]) -> bool:
     for cand in candidates:
+        if base != 0 and cand != 0 and (base > 0) != (cand > 0):
+            continue
         diff = abs(base - cand)
-        if diff == 0 or diff < tol:
+        if diff == 0 or (tol > 0 and diff < tol):
             return True
     return False
 
 
 def _source_base_values(norm_source: str) -> list[Decimal]:
     """
-    原文数值全集（含单位标注）。
-    仅当原文显式出现“万元”/“亿元”单位口径时，才为无单位表格数值补充相应倍率，
-    严禁在纯“元”文本上无条件放大 10,000 倍，守住反幻觉红线。
+    原文带符号数值全集（严格区分金额/百分比与条款号/日期/编码）：
+    - 剔除日期与字母数字编码中的碎片数字；
+    - 忽略“第12条”等条款/序号/日期后缀，杜绝“万元”上下文污染块内条款号；
+    - 仅当原文存在表级单位声明（如“单位：万元”/“（万元）”）时，才对无单位纯数值补充倍率；
+    - 保留显式正负号与紧邻涨跌方向词符号。
     """
-    has_wan_context = "万元" in norm_source
-    has_yi_context = "亿元" in norm_source
+    has_table_wan = bool(_TABLE_WAN_CONTEXT_RE.search(norm_source))
+    has_table_yi = bool(_TABLE_YI_CONTEXT_RE.search(norm_source))
+    # 用等长空格掩码日期与编号，保留字符偏移以便检查上下文方向词
+    masked = _ISO_DATE_RE.sub(lambda m: " " * len(m.group(0)), norm_source)
+    masked = _CN_DATE_RE.sub(lambda m: " " * len(m.group(0)), masked)
+    masked = _CODE_TOKEN_RE.sub(lambda m: " " * len(m.group(0)), masked)
+
     values: list[Decimal] = []
-    for m in _SOURCE_NUMBER_RE.finditer(norm_source):
-        dec = _safe_decimal(m.group(1))
+    for m in _SOURCE_NUMBER_RE.finditer(masked):
+        dec = _safe_decimal(m.group(2))
         if dec is None:
             continue
-        unit = m.group(2) or ""
+        sign, _ = _infer_sign_from_context(masked, m.start(), m.group(1))
+        signed_dec = Decimal(sign) * dec
+        unit = m.group(3) or ""
         if unit:
-            values.append(dec * _UNIT_FACTOR[unit])
-        else:
-            values.append(dec)
-            if has_wan_context:
-                values.append(dec * Decimal(10000))
-            if has_yi_context:
-                values.append(dec * Decimal(100000000))
+            values.append(signed_dec * _UNIT_FACTOR[unit])
+            continue
+
+        # 无单位数字：过滤条款/页码/序号/日期/计数词（例如 第12条、2026年、3份）
+        prev_char = masked[m.start() - 1] if m.start() > 0 else ""
+        tail = masked[m.end() :].lstrip()
+        if prev_char == "第" or _NON_MONETARY_SUFFIX_RE.match(tail):
+            continue
+
+        values.append(signed_dec)
+        # 仅表级单位声明才为无单位纯金额列补充万元/亿元倍率，且不误放大 4 位年份
+        is_plain_year = "." not in m.group(2) and re.fullmatch(r"(?:19|20)\d{2}", m.group(2))
+        if not is_plain_year:
+            if has_table_wan:
+                values.append(signed_dec * Decimal(10000))
+            if has_table_yi:
+                values.append(signed_dec * Decimal(100000000))
     return values
+
+
+def _contains_percent_with_sign(
+    compact_source: str,
+    num_part: str,
+    claim_sign: int,
+) -> bool:
+    """数字边界 + 符号/方向一致的百分比匹配（防止 6% 命中 16%，或涨跌反向通过）。"""
+    stripped = num_part.rstrip("0").rstrip(".") if "." in num_part else num_part
+    variants = dict.fromkeys([num_part, stripped])
+    for v in variants:
+        if not v:
+            continue
+        pattern = r"(?<![\d.])([+-])?" + re.escape(v) + r"%"
+        for m in re.finditer(pattern, compact_source):
+            src_sign, _ = _infer_sign_from_context(compact_source, m.start(), m.group(1))
+            if src_sign == claim_sign:
+                return True
+    return False
+
+
+def _contains_number(
+    compact_source: str,
+    cand: str,
+    *,
+    claim_sign: int | None = None,
+    forbid_non_ratio_units: bool = False,
+    forbid_non_currency_units: bool = False,
+) -> bool:
+    """数字边界匹配：禁止把 128 误当作 1285000 的子串，且可选校验符号与单位边界。"""
+    pattern = r"(?<![\d.])([+-])?" + re.escape(cand) + r"(?!\d)(?!\.\d)"
+    for m in re.finditer(pattern, compact_source):
+        if claim_sign is not None:
+            src_sign, _ = _infer_sign_from_context(compact_source, m.start(), m.group(1))
+            if src_sign != claim_sign:
+                continue
+        prev_char = compact_source[m.start() - 1] if m.start() > 0 else ""
+        tail = compact_source[m.end() :]
+        if forbid_non_ratio_units:
+            if prev_char == "第" or _NON_MONETARY_SUFFIX_RE.match(tail):
+                continue
+            if tail.startswith(("亿元", "万元", "亿", "万", "元", "%")):
+                continue
+        if forbid_non_currency_units:
+            if prev_char == "第" or _NON_MONETARY_SUFFIX_RE.match(tail):
+                continue
+            if tail.startswith(("亿元", "万元", "亿", "万", "%")):
+                continue
+        return True
+    return False
+
+
+def _number_matches_source(
+    plain: str,
+    unit: str,
+    compact_source: str,
+    *,
+    claim_sign: int = 1,
+) -> bool:
+    """
+    单位严格一致的原文词面匹配：
+    - 严禁带单位金额（如 12亿元 / 2026万元）丢单位退化为裸数字去命中 第12条 / 2026年；
+    - 保留正负号与涨跌方向一致。
+    """
+    trimmed = plain.rstrip("0").rstrip(".") if "." in plain else plain
+    base_forms = [f for f in dict.fromkeys([plain, trimmed]) if f]
+
+    if unit in {"亿元", "亿"}:
+        for form in base_forms:
+            pattern = r"(?<![\d.])([+-])?" + re.escape(form) + r"亿元?"
+            for m in re.finditer(pattern, compact_source):
+                src_sign, _ = _infer_sign_from_context(compact_source, m.start(), m.group(1))
+                if src_sign == claim_sign:
+                    return True
+        return False
+
+    if unit in {"万元", "万"}:
+        for form in base_forms:
+            pattern = r"(?<![\d.])([+-])?" + re.escape(form) + r"万元?"
+            for m in re.finditer(pattern, compact_source):
+                src_sign, _ = _infer_sign_from_context(compact_source, m.start(), m.group(1))
+                if src_sign == claim_sign:
+                    return True
+        return False
+
+    if unit == "元":
+        for form in base_forms:
+            if _contains_number(
+                compact_source,
+                form,
+                claim_sign=claim_sign,
+                forbid_non_currency_units=True,
+            ):
+                return True
+        return False
+
+    # 无单位纯数字（如条款号、人数、天数、年份、纯表格数值）
+    return any(
+        _contains_number(compact_source, form, claim_sign=claim_sign)
+        for form in base_forms
+    )
 
 
 def _check_numeric_anchoring(
@@ -204,12 +440,14 @@ def _check_numeric_anchoring(
 ) -> tuple[bool, str | None]:
     """
     关键数字硬核验：
-    金额、百分比、完整日期与编号 100% 仅针对原始 content（不含 context_prefix）；
-    仅对孤立 4 位报告年份（如 2024年）允许回退匹配 section_title / file_name。
+    金额、百分比、完整日期、编号、一位数与中文常见数值均仅针对原始 content（不含 context_prefix）；
+    仅当 4 位年份紧跟“年”且在 section_title / file_name 中真实存在时允许元数据回退，
+    彻底取消“原文无年份时跳过 1900–2099”的漏洞逻辑。
     """
-    norm_claim = unicodedata.normalize("NFKC", claim_sentence)
+    norm_claim = _LEADING_LIST_MARKER_RE.sub("", unicodedata.normalize("NFKC", claim_sentence))
     norm_source = _normalize_source_for_numeric_check(combined_raw_content)
     compact_source = re.sub(r"\s+", "", norm_source)
+    compact_meta = re.sub(r"\s+", "", unicodedata.normalize("NFKC", metadata_year_text))
     source_values = _source_base_values(norm_source)
     tool_vals = tool_numbers or []
     tool_code_set = tool_codes or set()
@@ -251,105 +489,157 @@ def _check_numeric_anchoring(
             if not any(v in compact_source for v in variants):
                 return False, f"日期 {compact_d} 未在引用原文中出现"
 
-    # 3. 百分比核验
+    # 3. 百分比核验（保留符号/涨跌方向 + 数字边界匹配，阻断 800% 命中 800000）
+    source_has_neg_dir = bool(_NEG_DIR_ANY_RE.search(norm_source))
+    source_has_pos_dir = bool(_POS_DIR_ANY_RE.search(norm_source))
     for pct_m in _PERCENT_RE.finditer(norm_claim):
         pct = pct_m.group(0)
-        num_part = pct[:-1]
-        stripped_num = num_part.rstrip("0").rstrip(".") if "." in num_part else num_part
-        if pct not in compact_source and f"{stripped_num}%" not in compact_source:
-            # 也兼容原文为小数表示（如 0.0600 对应 6%）
-            try:
-                dec_ratio = Decimal(num_part) / Decimal("100")
-                ratio_variants = {
-                    format(dec_ratio.normalize(), "f"),
-                    format(dec_ratio, ".4f"),
-                    format(dec_ratio, ".2f"),
-                }
-            except InvalidOperation:
-                ratio_variants = set()
-            if not any(v in compact_source for v in ratio_variants):
-                bt = _claim_base_and_tolerance(num_part, "%")
-                if bt is not None and (
-                    _within(bt[0], bt[1], source_values) or _within(bt[0], bt[1], tool_vals)
-                ):
-                    continue
-                return False, f"百分比 {pct} 未在引用原文中出现"
+        num_part = pct_m.group(2)
+        pct_sign, from_neg_word = _infer_sign_from_context(
+            norm_claim, pct_m.start(), pct_m.group(1)
+        )
+        if _contains_percent_with_sign(compact_source, num_part, pct_sign):
+            continue
 
-    # 4. 金额与核心数值核验
-    source_has_four_digit_year = bool(re.search(r"\b(?:19|20)\d{2}\b", norm_source))
-    # 剔除已核验的日期、百分比、编码；条款号（如“条款3.1”）仅在原文或章节标题命中时放行
-    masked_claim = _ISO_DATE_RE.sub(" ", norm_claim)
-    masked_claim = _CN_DATE_RE.sub(" ", masked_claim)
-    masked_claim = _PERCENT_RE.sub(" ", masked_claim)
-    masked_claim = _CODE_TOKEN_RE.sub(" ", masked_claim)
+        # 兼容原文为小数比率（如 0.0600 对应 6%），强制走数字边界且排除非比率单位
+        ratio_matched = False
+        try:
+            dec_ratio = Decimal(num_part) / Decimal("100")
+            ratio_variants = {
+                format(dec_ratio.normalize(), "f"),
+                format(dec_ratio, ".4f"),
+                format(dec_ratio, ".2f"),
+            }
+            for v in ratio_variants:
+                if abs(dec_ratio) > Decimal("1") and "." not in v:
+                    continue
+                if _contains_number(
+                    compact_source,
+                    v,
+                    claim_sign=pct_sign,
+                    forbid_non_ratio_units=True,
+                ):
+                    ratio_matched = True
+                    break
+        except InvalidOperation:
+            pass
+        if ratio_matched:
+            continue
+
+        bt = _claim_base_and_tolerance(num_part, "%", sign=pct_sign)
+        if bt is not None:
+            if _within(bt[0], bt[1], source_values) or _within(bt[0], bt[1], tool_vals):
+                continue
+            # 仅当负向词来自正文自然语言（非显式 '-'）且原文明确为负向（无正向冲突）时，
+            # 允许工具返回的无符号比率幅值（如 ratio/abs 的 0.0792）匹配“下降 7.92%”
+            if (
+                from_neg_word
+                and source_has_neg_dir
+                and not source_has_pos_dir
+                and _within(abs(bt[0]), bt[1], [t for t in tool_vals if t > 0])
+            ):
+                continue
+        return False, f"百分比 {pct} 未在引用原文中出现或涨跌方向不一致"
+
+    # 4. 中文常见数值核验（百分之/千分之/中文金额与期限）
+    for cn_pct in _CN_PERCENT_RE.finditer(norm_claim):
+        phrase = cn_pct.group(0)
+        if phrase in compact_source:
+            continue
+        dec = _parse_cn_number(cn_pct.group(1))
+        if dec is None:
+            continue
+        pct_sign, _ = _infer_sign_from_context(norm_claim, cn_pct.start(), None)
+        bt = _claim_base_and_tolerance(format(dec, "f"), "%", sign=pct_sign)
+        if bt is not None and (
+            _contains_percent_with_sign(compact_source, format(dec, "f"), pct_sign)
+            or _within(bt[0], bt[1], source_values)
+            or _within(bt[0], bt[1], tool_vals)
+        ):
+            continue
+        return False, f"中文百分比 {phrase} 未在引用原文中锚定"
+
+    for cn_pm in _CN_PERMILLE_RE.finditer(norm_claim):
+        phrase = cn_pm.group(0)
+        if phrase in compact_source:
+            continue
+        dec = _parse_cn_number(cn_pm.group(1))
+        if dec is None:
+            continue
+        ratio = dec / Decimal("1000")
+        if _within(ratio, Decimal(0), source_values) or _within(ratio, Decimal(0), tool_vals):
+            continue
+        return False, f"中文千分比 {phrase} 未在引用原文中锚定"
+
+    for cn_num in _CN_NUMERIC_RE.finditer(norm_claim):
+        phrase = re.sub(r"\s+", "", cn_num.group(0))
+        if phrase in compact_source:
+            continue
+        dec = _parse_cn_number(cn_num.group(1))
+        if dec is None:
+            continue
+        unit = cn_num.group(2)
+        num_sign, _ = _infer_sign_from_context(norm_claim, cn_num.start(), None)
+        plain_str = format(dec.normalize(), "f")
+        if unit in _UNIT_FACTOR:
+            bt = _claim_base_and_tolerance(plain_str, unit, sign=num_sign)
+            if _number_matches_source(plain_str, unit, compact_source, claim_sign=num_sign):
+                continue
+            if bt is not None and (
+                _within(bt[0], bt[1], source_values) or _within(bt[0], bt[1], tool_vals)
+            ):
+                continue
+            return False, f"中文金额 {phrase} 未在引用原文中锚定"
+        # 中文期限/倍数/成折（如 三年 / 五天 / 两倍）
+        if _contains_number(compact_source, plain_str, claim_sign=num_sign):
+            continue
+        return False, f"中文数值 {phrase} 未在引用原文中锚定"
+
+    # 5. 金额与核心数值核验（含一位数、正负号与单位严格匹配）
+    masked_claim = _ISO_DATE_RE.sub(lambda m: " " * len(m.group(0)), norm_claim)
+    masked_claim = _CN_DATE_RE.sub(lambda m: " " * len(m.group(0)), masked_claim)
+    masked_claim = _PERCENT_RE.sub(lambda m: " " * len(m.group(0)), masked_claim)
+    masked_claim = _CODE_TOKEN_RE.sub(lambda m: " " * len(m.group(0)), masked_claim)
 
     def _check_clause_ref(m: re.Match[str]) -> str:
         clause_no = m.group(1)
         if _contains_number(compact_source, clause_no) or (
-            metadata_year_text and _contains_number(metadata_year_text, clause_no)
+            compact_meta and _contains_number(compact_meta, clause_no)
         ):
-            return " "
+            return " " * len(m.group(0))
         return m.group(0)
 
     masked_claim = _CLAUSE_REF_RE.sub(_check_clause_ref, masked_claim)
 
     for num_m in _NUMERIC_LITERAL_RE.finditer(masked_claim):
-        raw_num = num_m.group(1)
-        unit = num_m.group(2) or ""
+        raw_num = num_m.group(2)
+        unit = num_m.group(3) or ""
         plain = raw_num.replace(",", "")
+        num_sign, _ = _infer_sign_from_context(masked_claim, num_m.start(), num_m.group(1))
+        tail_after = masked_claim[num_m.end() :].lstrip()
 
-        # 孤立 4 位报告年份（如 “2024年年报”）：允许在原文无年份时放行，
-        # 或回退匹配 section_title/file_name（完整日期、金额、百分比、编号仍 100% 仅查原文）
-        if not unit and re.fullmatch(r"(?:19|20)\d{2}", plain):
-            if not source_has_four_digit_year:
-                continue
-            if metadata_year_text and plain in metadata_year_text:
-                continue
-
-        if _number_matches_source(plain, unit, compact_source):
+        # 仅当 4 位年份明确紧跟“年”且在 section_title / file_name 中真实存在时允许元数据回退
+        if (
+            not unit
+            and num_sign == 1
+            and re.fullmatch(r"(?:19|20)\d{2}", plain)
+            and tail_after.startswith("年")
+            and compact_meta
+            and _contains_number(compact_meta, plain)
+        ):
             continue
-        bt = _claim_base_and_tolerance(raw_num, unit)
+
+        if _number_matches_source(plain, unit, compact_source, claim_sign=num_sign):
+            continue
+        bt = _claim_base_and_tolerance(raw_num, unit, sign=num_sign)
         if bt is not None and (
             _within(bt[0], bt[1], source_values) or _within(bt[0], bt[1], tool_vals)
         ):
             continue
-        return False, f"关键数值 {raw_num}{unit} 未在引用原文中锚定"
+        sign_prefix = "-" if num_sign < 0 and not raw_num.startswith("-") else ""
+        return False, f"关键数值 {sign_prefix}{raw_num}{unit} 未在引用原文中锚定"
 
     return True, None
-
-
-def _contains_number(compact_source: str, cand: str) -> bool:
-    """数字边界匹配：禁止把 128 误当作 1285000 的子串（防止“数字片段”假锚定）。"""
-    pattern = r"(?<![\d.])" + re.escape(cand) + r"(?!\d)(?!\.\d)"
-    return re.search(pattern, compact_source) is not None
-
-
-def _number_matches_source(plain: str, unit: str, compact_source: str) -> bool:
-    candidates = {plain}
-    if "." in plain:
-        trimmed = plain.rstrip("0").rstrip(".")
-        if trimmed:
-            candidates.add(trimmed)
-    try:
-        dec = Decimal(plain)
-        # 兼容元 / 万元 / 亿元合理等价换算（如台账摘要里是元，回答写成万元，或反之）
-        if unit == "万元":
-            scaled = dec * Decimal("10000")
-            candidates.add(format(scaled.normalize(), "f"))
-            candidates.add(format(scaled, ".2f"))
-        elif unit == "亿元":
-            scaled = dec * Decimal("100000000")
-            candidates.add(format(scaled.normalize(), "f"))
-            candidates.add(format(scaled, ".2f"))
-        elif (unit == "元" or not unit) and dec >= Decimal("10000"):
-            # 原文为万元而回答为元时
-            in_wan = dec / Decimal("10000")
-            candidates.add(format(in_wan.normalize(), "f"))
-            candidates.add(format(in_wan, ".2f"))
-    except InvalidOperation:
-        pass
-
-    return any(cand and _contains_number(compact_source, cand) for cand in candidates)
 
 
 def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> float:

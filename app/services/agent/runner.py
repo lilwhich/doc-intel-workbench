@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -116,6 +118,12 @@ AGENT_TOOL_DECLARATIONS: list[dict[str, Any]] = [
 ]
 
 
+_PURE_DECIMAL_CELL_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
+_CODE_CELL_RE = re.compile(
+    r"^[A-Za-z]{1,6}[-_/][A-Za-z0-9\-_/]*\d+[A-Za-z0-9\-_/]*$"
+)
+
+
 @dataclass
 class _AgentRunState:
     start_ts: float
@@ -136,14 +144,36 @@ class _AgentRunState:
     router_decision: dict[str, Any] | None = None
 
     def tool_derived_values(self) -> list[object]:
-        """当次 Trace 中 sql_results / safe_calc 的真实返回值（仅限真实工具输出）。"""
+        """当次 Trace 中 sql_results 纯数值单元格与 safe_calc 的真实返回值。
+        严禁对 UUID / ID 列或普通文本字符串跑正则抽数，防止泄漏碎片数字绕过引用核验。
+        """
         values: list[object] = []
         for snap in self.sql_results:
             for row in snap.rows:
-                values.extend(v for v in row.values() if v is not None)
+                for col, v in row.items():
+                    if v is None or isinstance(v, bool):
+                        continue
+                    col_l = col.strip().lower()
+                    if col_l == "id" or col_l.endswith("_id"):
+                        continue
+                    if isinstance(v, (int, float, Decimal)):
+                        values.append(v)
+                    elif isinstance(v, str):
+                        s = v.strip()
+                        if _PURE_DECIMAL_CELL_RE.fullmatch(s):
+                            values.append(Decimal(s))
+                        elif _CODE_CELL_RE.fullmatch(s):
+                            values.append(s)
         for calc in self.calc_results:
             if calc.get("ok"):
-                values.extend(v for v in (calc.get("result"), calc.get("formatted_percent")) if v)
+                res_val = calc.get("result")
+                if isinstance(res_val, str) and _PURE_DECIMAL_CELL_RE.fullmatch(res_val.strip()):
+                    values.append(Decimal(res_val.strip()))
+                elif isinstance(res_val, (int, float, Decimal)) and not isinstance(res_val, bool):
+                    values.append(res_val)
+                pct_val = calc.get("formatted_percent")
+                if isinstance(pct_val, str) and pct_val.strip().endswith("%"):
+                    values.append(pct_val.strip())
         return values
 
     def add_usage(self, usage: TokenUsage) -> None:
@@ -213,6 +243,7 @@ class AgentRunner:
             session_factory=session_factory,
             max_rows=self._settings.sql_guard_max_rows,
             statement_timeout_ms=self._settings.sql_statement_timeout_ms,
+            readonly_role=self._settings.sql_readonly_role,
         )
         self._doc_search_tool = DocSearchTool(retriever)
         self._calc_tool = calc_tool or SafeASTCalculator(

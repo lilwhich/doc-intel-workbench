@@ -142,6 +142,43 @@ def _is_composite_label_anchored(
     return matched_core >= 1
 
 
+def _contains_numeric_token(source_no_commas: str, token: str) -> bool:
+    """数字边界匹配：阻止 464511 作为 2464511024.69 的子串蒙混过关，
+    同时兼容 1000 与 1000.00 的末尾零等价写法。
+    """
+    if "." in token:
+        if re.search(
+            r"(?<![\d.])" + re.escape(token) + r"0*(?![\d.])", source_no_commas
+        ) is not None:
+            return True
+        stripped = token.rstrip("0").rstrip(".")
+        if stripped and stripped != token:
+            if "." in stripped:
+                return (
+                    re.search(
+                        r"(?<![\d.])" + re.escape(stripped) + r"0*(?![\d.])",
+                        source_no_commas,
+                    )
+                    is not None
+                )
+            return (
+                re.search(
+                    r"(?<![\d.])" + re.escape(stripped) + r"(?:\.0+)?(?![\d.])",
+                    source_no_commas,
+                )
+                is not None
+            )
+        return False
+
+    return (
+        re.search(
+            r"(?<![\d.])" + re.escape(token) + r"(?:\.0+)?(?![\d.])",
+            source_no_commas,
+        )
+        is not None
+    )
+
+
 def _is_raw_value_anchored(
     raw_value: str,
     evidence_quote: str,
@@ -153,7 +190,8 @@ def _is_raw_value_anchored(
     """
     双重防造假校验：
     确认提取出的 raw_value（去空白/标点后）确实能在 evidence_quote 或来源块原文中锚定，
-    且其中所有数字串必须逐字出现在原文中，防止模型引用真实句子却篡改关键数字。
+    且其中所有数字串必须以严格数字边界逐字出现在原文中，防止模型引用真实句子却篡改关键数字
+    或截取长数字子串（如 464511 命中 2464511024.69）。
     对非数值标签字段 entity_name / metric_name 额外支持按分隔符拆分的组合核心词核验。
     """
     compact_raw = _compact_for_anchor(raw_value)
@@ -161,17 +199,14 @@ def _is_raw_value_anchored(
         return True
 
     combined_source = f"{evidence_quote}\n{source_text}"
-    # 1. 数字串精确逐字锚定（严禁靠编辑距离或组合拆分蒙混 1 位数字篡改）
+    # 1. 数字串严格边界锚定（严禁靠子串、编辑距离或组合拆分蒙混数字篡改）
     raw_nums = _extract_numeric_tokens(raw_value)
     if raw_nums:
         norm_combined = unicodedata.normalize("NFKC", combined_source)
         source_no_commas = re.sub(r"(?<=\d),(?=\d)", "", norm_combined)
         for token in raw_nums:
-            if token not in source_no_commas:
-                # 兼容末尾 .00 省略（如 1000.00 vs 1000）
-                stripped_zeros = token.rstrip("0").rstrip(".") if "." in token else token
-                if stripped_zeros not in source_no_commas:
-                    return False
+            if not _contains_numeric_token(source_no_commas, token):
+                return False
 
     # 2. 紧凑文本子串锚定
     compact_quote = _compact_for_anchor(evidence_quote)

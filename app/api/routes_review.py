@@ -18,6 +18,7 @@ from app.schemas.review import (
     ReviewStatus,
     TriggerTier,
 )
+from app.services.demo_guard import forbid_public_review_mutation
 from app.services.review.service import ReviewService
 
 router = APIRouter(tags=["reviews"])
@@ -58,7 +59,11 @@ async def get_review_detail(
     return await service.get_review_detail(session, review_id)
 
 
-@router.post("/reviews/{review_id}/resolve", response_model=ReviewActionResponse)
+@router.post(
+    "/reviews/{review_id}/resolve",
+    response_model=ReviewActionResponse,
+    dependencies=[Depends(forbid_public_review_mutation)],
+)
 async def resolve_review(
     review_id: uuid.UUID,
     payload: ReviewResolveRequest,
@@ -69,7 +74,11 @@ async def resolve_review(
     return await service.resolve_review(session, review_id, payload)
 
 
-@router.post("/reviews/{review_id}/reject", response_model=ReviewActionResponse)
+@router.post(
+    "/reviews/{review_id}/reject",
+    response_model=ReviewActionResponse,
+    dependencies=[Depends(forbid_public_review_mutation)],
+)
 async def reject_review(
     review_id: uuid.UUID,
     payload: ReviewRejectRequest,

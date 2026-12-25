@@ -12,6 +12,7 @@ def _make_evidence(
     *,
     context_prefix: str = "[文件: demo.pdf | 章节: 测试章节 | 页码: P1]",
     page_num: int = 1,
+    section_title: str = "测试章节",
 ) -> RetrievedEvidence:
     return RetrievedEvidence(
         cite_key=cite_key,
@@ -21,7 +22,7 @@ def _make_evidence(
         doc_category="financial_report",
         chunk_type="table",
         page_num=page_num,
-        section_title="测试章节",
+        section_title=section_title,
         context_prefix=context_prefix,
         content=content,
         bbox=[{"page": page_num, "x0": 0.08, "y0": 0.12, "x1": 0.92, "y1": 0.45}],
@@ -41,6 +42,7 @@ def test_valid_table_citation_verifies_with_bbox_and_high_grounding() -> None:
             "| 营业收入 | 1,793,140,500.79 | 699,379,566.36 | 2,464,511,024.69 |"
         ),
         page_num=127,
+        section_title="2024年分部信息",
     )
     verifier = CitationVerifier(min_fuzzy_score=0.55)
     summary = verifier.verify(
@@ -179,6 +181,7 @@ def test_duplicate_cite_key_all_pass_deduplicates_and_keeps_min_fuzzy_score() ->
             "| 营业收入 | 1,793,140,500.79 | 699,379,566.36 | 2,464,511,024.69 |"
         ),
         page_num=11,
+        section_title="2024年分部信息",
     )
     verifier = CitationVerifier(min_fuzzy_score=0.55)
     # 两个句子均引用 [C1]（含兼容反引号），其中一句词面略低但均达标

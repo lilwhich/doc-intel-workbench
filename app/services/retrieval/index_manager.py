@@ -118,6 +118,8 @@ class StartupReconciliationReport:
     recovered_stuck_doc_ids: list[str] = field(default_factory=list)
     removed_ghost_vectors: int = 0
     removed_ghost_doc_ids: list[str] = field(default_factory=list)
+    missing_vectors_detected: int = 0
+    missing_vector_doc_ids: list[str] = field(default_factory=list)
     pg_indexed_chunks: int = 0
     chroma_count_after: int = 0
     bm25_loaded_chunks: int = 0
@@ -369,8 +371,16 @@ class IndexManager:
         self._bm25 = BM25MemoryIndex()
         self._chroma_client: Any = None
         self._chroma_collection: Any = None
-        self._chroma_init_lock = threading.Lock()
-        self._index_lock = asyncio.Lock()
+        self._chroma_lock = threading.RLock()
+        self._doc_locks: dict[uuid.UUID, asyncio.Lock] = {}
+        self._reconcile_lock = asyncio.Lock()
+
+    def _get_doc_lock(self, doc_id: uuid.UUID) -> asyncio.Lock:
+        lock = self._doc_locks.get(doc_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._doc_locks[doc_id] = lock
+        return lock
 
     @property
     def bm25_index(self) -> BM25MemoryIndex:
@@ -378,28 +388,29 @@ class IndexManager:
 
     def _get_collection(self):
         """线程安全的 ChromaDB 惰性初始化，仅在工作线程（asyncio.to_thread）内调用。"""
-        if self._chroma_collection is None:
-            with self._chroma_init_lock:
-                if self._chroma_collection is None:
-                    persist_dir = self._settings.resolved_chroma_dir
-                    persist_dir.mkdir(parents=True, exist_ok=True)
-                    self._chroma_client = chromadb.PersistentClient(path=str(persist_dir))
-                    self._chroma_collection = self._chroma_client.get_or_create_collection(
-                        name=self._settings.chroma_collection_name,
-                        metadata={"hnsw:space": "cosine"},
-                    )
-        return self._chroma_collection
+        with self._chroma_lock:
+            if self._chroma_collection is None:
+                persist_dir = self._settings.resolved_chroma_dir
+                persist_dir.mkdir(parents=True, exist_ok=True)
+                self._chroma_client = chromadb.PersistentClient(path=str(persist_dir))
+                self._chroma_collection = self._chroma_client.get_or_create_collection(
+                    name=self._settings.chroma_collection_name,
+                    metadata={"hnsw:space": "cosine"},
+                )
+            return self._chroma_collection
 
     async def chroma_count(self) -> int:
         def _count() -> int:
-            return int(self._get_collection().count())
+            with self._chroma_lock:
+                return int(self._get_collection().count())
 
         return await asyncio.to_thread(_count)
 
     async def _cleanup_chroma_doc_safe(self, doc_id: uuid.UUID) -> None:
         def _delete_doc() -> None:
-            collection = self._get_collection()
-            collection.delete(where={"doc_id": str(doc_id)})
+            with self._chroma_lock:
+                collection = self._get_collection()
+                collection.delete(where={"doc_id": str(doc_id)})
 
         try:
             await asyncio.to_thread(_delete_doc)
@@ -436,19 +447,20 @@ class IndexManager:
             where_filter = {"$and": where_conditions}
 
         def _run_query() -> dict[str, Any] | None:
-            collection = self._get_collection()
-            total_in_chroma = int(collection.count())
-            if total_in_chroma == 0:
-                return None
-            n_results = min(top_k, total_in_chroma)
-            kwargs: dict[str, Any] = {
-                "query_embeddings": [query_vector],
-                "n_results": n_results,
-                "include": ["distances", "metadatas"],
-            }
-            if where_filter is not None:
-                kwargs["where"] = where_filter
-            return collection.query(**kwargs)
+            with self._chroma_lock:
+                collection = self._get_collection()
+                total_in_chroma = int(collection.count())
+                if total_in_chroma == 0:
+                    return None
+                n_results = min(top_k, total_in_chroma)
+                kwargs: dict[str, Any] = {
+                    "query_embeddings": [query_vector],
+                    "n_results": n_results,
+                    "include": ["distances", "metadatas"],
+                }
+                if where_filter is not None:
+                    kwargs["where"] = where_filter
+                return collection.query(**kwargs)
 
         raw = await asyncio.to_thread(_run_query)
         if not raw:
@@ -504,10 +516,12 @@ class IndexManager:
         """
         服务启动一致性对账与崩溃自愈：
         1. 将进程异常中断遗留在 PARSING/EXTRACTING/INDEXING 的文档标为 FAILED（支持 /retry）；
-        2. 清理 ChromaDB 中所有不属于 PG status='INDEXED' 文档有效切片的“幽灵向量”；
-        3. 从 PG INDEXED 切片原子重建 BM25MemoryIndex，确保 PG == ChromaDB == BM25 严格一致。
+        2. 清理 ChromaDB 中不属于 PG INDEXED 有效切片的“幽灵向量”（stored - expected）；
+        3. 同步检测 ChromaDB 中缺失的向量（expected - stored）：将缺失向量的 INDEXED 文档
+           清理残余向量并降级回 EXTRACTED（可经 /index 重建），绝不再假报 clean；
+        4. 从 PG INDEXED 切片原子重建 BM25MemoryIndex，确保 PG == ChromaDB == BM25 严格一致。
         """
-        async with self._index_lock:
+        async with self._reconcile_lock:
             recovered_ids: list[str] = []
             async with self._session_factory() as session, session.begin():
                 stuck_rows = (
@@ -545,69 +559,139 @@ class IndexManager:
                         select(Document.id).where(Document.status == "INDEXED")
                     )
                 ).scalars().all()
-                indexed_chunk_rows = (
+                indexed_chunk_pairs = (
                     await session.execute(
-                        select(DocumentChunk.id)
+                        select(DocumentChunk.id, DocumentChunk.doc_id)
                         .join(Document, DocumentChunk.doc_id == Document.id)
                         .where(Document.status == "INDEXED")
                     )
-                ).scalars().all()
+                ).all()
 
             indexed_doc_ids = {str(did) for did in indexed_doc_rows}
-            indexed_chunk_ids = {str(cid) for cid in indexed_chunk_rows}
+            expected_chunk_to_doc: dict[str, uuid.UUID] = {
+                str(cid): did for cid, did in indexed_chunk_pairs
+            }
+            indexed_chunk_ids = set(expected_chunk_to_doc.keys())
 
-            def _purge_ghost_vectors() -> tuple[int, list[str], int]:
-                collection = self._get_collection()
-                total_before = int(collection.count())
-                if total_before == 0:
-                    return 0, [], 0
+            def _reconcile_chroma() -> tuple[int, list[str], int, list[uuid.UUID], int]:
+                with self._chroma_lock:
+                    collection = self._get_collection()
+                    total_before = int(collection.count())
+                    stored_ids: list[str] = []
+                    stored_metas: list[Any] = []
+                    if total_before > 0:
+                        stored = collection.get(include=["metadatas"])
+                        stored_ids = [str(x) for x in (stored.get("ids") or [])]
+                        stored_metas = stored.get("metadatas") or []
 
-                stored = collection.get(include=["metadatas"])
-                stored_ids = stored.get("ids") or []
-                stored_metas = stored.get("metadatas") or []
+                    ghost_ids: list[str] = []
+                    ghost_doc_ids: set[str] = set()
+                    valid_stored_ids: set[str] = set()
+                    for idx, vid in enumerate(stored_ids):
+                        meta = stored_metas[idx] if idx < len(stored_metas) else None
+                        meta_doc_id = (
+                            str(meta.get("doc_id"))
+                            if isinstance(meta, dict) and meta.get("doc_id") is not None
+                            else None
+                        )
+                        is_ghost = (vid not in indexed_chunk_ids) or (
+                            meta_doc_id is not None and meta_doc_id not in indexed_doc_ids
+                        )
+                        if is_ghost:
+                            ghost_ids.append(vid)
+                            if meta_doc_id:
+                                ghost_doc_ids.add(meta_doc_id)
+                        else:
+                            valid_stored_ids.add(vid)
 
-                ghost_ids: list[str] = []
-                ghost_doc_ids: set[str] = set()
-                for idx, raw_id in enumerate(stored_ids):
-                    vid = str(raw_id)
-                    meta = stored_metas[idx] if idx < len(stored_metas) else None
-                    meta_doc_id = (
-                        str(meta.get("doc_id"))
-                        if isinstance(meta, dict) and meta.get("doc_id") is not None
-                        else None
+                    for start in range(0, len(ghost_ids), _CHROMA_DELETE_BATCH_SIZE):
+                        collection.delete(
+                            ids=ghost_ids[start : start + _CHROMA_DELETE_BATCH_SIZE]
+                        )
+
+                    # 双向对账：检测 expected - stored 缺失向量
+                    missing_ids = indexed_chunk_ids - valid_stored_ids
+                    missing_doc_uuids = sorted(
+                        {expected_chunk_to_doc[cid] for cid in missing_ids},
+                        key=str,
                     )
-                    is_ghost = (vid not in indexed_chunk_ids) or (
-                        meta_doc_id is not None and meta_doc_id not in indexed_doc_ids
+                    for m_doc_id in missing_doc_uuids:
+                        collection.delete(where={"doc_id": str(m_doc_id)})
+
+                    return (
+                        len(ghost_ids),
+                        sorted(ghost_doc_ids),
+                        len(missing_ids),
+                        missing_doc_uuids,
+                        int(collection.count()),
                     )
-                    if is_ghost:
-                        ghost_ids.append(vid)
-                        if meta_doc_id:
-                            ghost_doc_ids.add(meta_doc_id)
 
-                for start in range(0, len(ghost_ids), _CHROMA_DELETE_BATCH_SIZE):
-                    collection.delete(ids=ghost_ids[start : start + _CHROMA_DELETE_BATCH_SIZE])
+            (
+                removed_ghosts,
+                ghost_doc_ids,
+                missing_vectors_count,
+                missing_doc_uuids,
+                chroma_after,
+            ) = await asyncio.to_thread(_reconcile_chroma)
 
-                return len(ghost_ids), sorted(ghost_doc_ids), int(collection.count())
+            if missing_doc_uuids:
+                async with self._session_factory() as session, session.begin():
+                    await session.execute(
+                        delete(DocumentChunk).where(
+                            DocumentChunk.doc_id.in_(missing_doc_uuids),
+                            DocumentChunk.chunk_type == "structured_summary",
+                        )
+                    )
+                    await session.execute(
+                        update(DocumentChunk)
+                        .where(DocumentChunk.doc_id.in_(missing_doc_uuids))
+                        .values(chroma_id=None)
+                    )
+                    await session.execute(
+                        update(Document)
+                        .where(Document.id.in_(missing_doc_uuids))
+                        .values(
+                            status="EXTRACTED",
+                            error_message=(
+                                "启动对账检测到 ChromaDB 缺失向量，已自动降级为 EXTRACTED，"
+                                "请调用 /index 重建索引"
+                            ),
+                            updated_at=func.now(),
+                        )
+                    )
 
-            removed_ghosts, ghost_doc_ids, chroma_after = await asyncio.to_thread(
-                _purge_ghost_vectors
-            )
             bm25_loaded = await self.startup_load_bm25()
+            async with self._session_factory() as session:
+                pg_indexed_after = int(
+                    (
+                        await session.execute(
+                            select(func.count(DocumentChunk.id))
+                            .join(Document, DocumentChunk.doc_id == Document.id)
+                            .where(Document.status == "INDEXED")
+                        )
+                    ).scalar_one()
+                )
 
+            missing_doc_id_strs = [str(did) for did in missing_doc_uuids]
             report = StartupReconciliationReport(
                 recovered_stuck_doc_ids=recovered_ids,
                 removed_ghost_vectors=removed_ghosts,
                 removed_ghost_doc_ids=ghost_doc_ids,
-                pg_indexed_chunks=len(indexed_chunk_ids),
+                missing_vectors_detected=missing_vectors_count,
+                missing_vector_doc_ids=missing_doc_id_strs,
+                pg_indexed_chunks=pg_indexed_after,
                 chroma_count_after=chroma_after,
                 bm25_loaded_chunks=bm25_loaded,
             )
-            if recovered_ids or removed_ghosts:
+            if recovered_ids or removed_ghosts or missing_vectors_count:
                 logger.warning(
-                    "Startup reconciliation repaired %d stuck doc(s) and purged %d ghost vector(s) "
+                    "Startup reconciliation repaired %d stuck doc(s), purged %d ghost vector(s), "
+                    "and demoted %d doc(s) with %d missing vector(s) "
                     "(pg=%d, chroma=%d, bm25=%d)",
                     len(recovered_ids),
                     removed_ghosts,
+                    len(missing_doc_id_strs),
+                    missing_vectors_count,
                     report.pg_indexed_chunks,
                     report.chroma_count_after,
                     report.bm25_loaded_chunks,
@@ -636,14 +720,16 @@ class IndexManager:
         failure_status: str = "FAILED",
     ) -> DocumentIndexResponse:
         """
-        原子建索引管线：
-        1. 标记 PG documents.status = 'INDEXING'；
-        2. 有界并发拉取该文档全部批次 Embedding 并暂存在内存中（全部成功前绝不写 Chroma/BM25）；
-        3. 全部成功后顺序执行：写 ChromaDB -> CoW 原子切换 BM25 -> PG 单事务提交 status='INDEXED'；
-        4. 任一阶段异常（429/超时/写库失败）：立即清理 Chroma 残余向量与 BM25 词条，
-           清空 chroma_id 并将 PG 状态置为 failure_status（默认 FAILED，支持 /retry 恢复）。
+        原子建索引管线（按 doc_id 细粒度加锁，外部 Embedding 请求不持有全局锁）：
+        1. 快照读取基础切片、已核准台账摘要与此时刻待同步的精确 audit_log_ids；
+        2. 若为首次建索引（非 INDEXED）则先置 INDEXING；若为已 INDEXED 文档重索引/热同步，
+           在外部 Embedding 阶段保持旧健康索引与 INDEXED 状态不动，遇 429 严禁删掉旧向量；
+        3. 有界并发拉取全部分批 Embedding 至内存（不阻塞其他 doc_id 并发建索引）；
+        4. 全批成功后才通过 Chroma 写读互斥锁落盘 -> CoW 原子切换 BM25 -> PG 单事务提交，
+           且仅对步骤 1 精确快照的 target_audit_ids 标 vector_synced=True；
+        5. 若在改动索引后发生异常或首次建索引失败，立即回滚残余向量/BM25 并落盘失败状态。
         """
-        async with self._index_lock:
+        async with self._get_doc_lock(doc_id):
             async with self._session_factory() as session:
                 doc = (
                     await session.execute(select(Document).where(Document.id == doc_id))
@@ -654,6 +740,7 @@ class IndexManager:
                     raise ConflictError(
                         f"当前文档状态为 {doc.status}，仅允许对 EXTRACTED 或 INDEXED 状态文档建索引"
                     )
+                was_already_indexed = doc.status == "INDEXED"
 
                 base_chunks = (
                     await session.execute(
@@ -666,7 +753,20 @@ class IndexManager:
                     )
                 ).scalars().all()
 
+                # 在构造摘要同一快照点精确记录未同步审计 ID，杜绝误标并发新审计
+                snapshot_audit_ids = list(
+                    (
+                        await session.execute(
+                            select(AuditLog.id).where(
+                                AuditLog.doc_id == doc_id,
+                                AuditLog.vector_synced.is_(False),
+                            )
+                        )
+                    ).scalars().all()
+                )
                 summary_text = await self._build_approved_summary_text(session, doc)
+
+            target_audit_ids = sorted(set(snapshot_audit_ids) | set(mark_audit_ids or []))
 
             # 准备待向量化的全量切片清单
             max_idx = max((c.chunk_index for c in base_chunks), default=-1)
@@ -713,16 +813,18 @@ class IndexManager:
             if not work_items:
                 raise ConflictError("文档无任何可索引切片")
 
-            # 1. 进入 INDEXING 中间态（若后续进程 OOM/强杀，重启对账可自动识别并恢复）
-            async with self._session_factory() as session, session.begin():
-                await session.execute(
-                    update(Document)
-                    .where(Document.id == doc_id)
-                    .values(status="INDEXING", error_message=None, updated_at=func.now())
-                )
+            # 首次建索引先置 INDEXING；已 INDEXED 文档在 Embedding 成功前保持健康旧索引不动
+            index_mutated = False
+            if not was_already_indexed:
+                async with self._session_factory() as session, session.begin():
+                    await session.execute(
+                        update(Document)
+                        .where(Document.id == doc_id)
+                        .values(status="INDEXING", error_message=None, updated_at=func.now())
+                    )
 
             try:
-                # 2. 分批有界并发调用外部 Embedding API（全部暂存在内存，全成功后才落盘）
+                # 2. 分批有界并发调用外部 Embedding API（不持全局锁，全暂存在内存）
                 batch_size = self._settings.embedding_batch_size
                 batches = [
                     [item["retrieval_text"] for item in work_items[start : start + batch_size]]
@@ -745,7 +847,15 @@ class IndexManager:
                 # 3. 后台线程批量分词准备 BM25 记录（不阻塞事件循环）
                 bm25_records = await asyncio.to_thread(_build_bm25_records_from_raw, work_items)
 
-                # 4. 全部批次成功后一次性写入 ChromaDB
+                # 4. 全部批次成功后才进入落盘临界区（若为已 INDEXED 文档此时才标 INDEXING）
+                if was_already_indexed:
+                    async with self._session_factory() as session, session.begin():
+                        await session.execute(
+                            update(Document)
+                            .where(Document.id == doc_id)
+                            .values(status="INDEXING", error_message=None, updated_at=func.now())
+                        )
+
                 chroma_ids = [str(item["chunk_id"]) for item in work_items]
                 chroma_docs = [item["retrieval_text"] for item in work_items]
                 chroma_metas = [
@@ -760,15 +870,17 @@ class IndexManager:
                 ]
 
                 def _sync_chroma() -> None:
-                    collection = self._get_collection()
-                    collection.delete(where={"doc_id": str(doc_id)})
-                    collection.upsert(
-                        ids=chroma_ids,
-                        embeddings=all_vectors,
-                        documents=chroma_docs,
-                        metadatas=chroma_metas,
-                    )
+                    with self._chroma_lock:
+                        collection = self._get_collection()
+                        collection.delete(where={"doc_id": str(doc_id)})
+                        collection.upsert(
+                            ids=chroma_ids,
+                            embeddings=all_vectors,
+                            documents=chroma_docs,
+                            metadatas=chroma_metas,
+                        )
 
+                index_mutated = True
                 try:
                     await asyncio.to_thread(_sync_chroma)
                 except Exception as exc:
@@ -777,7 +889,7 @@ class IndexManager:
                 # 5. Copy-on-Write 原子切换内存 BM25 快照
                 await self._bm25.upsert_doc_records(doc_id, bm25_records)
 
-                # 6. 最后单事务提交 PG（替换摘要、回填 chroma_id、置 INDEXED 与 vector_synced）
+                # 6. 最后单事务提交 PG（替换摘要、回填 chroma_id、置 INDEXED 与精确审计同步）
                 synced_audits = 0
                 async with self._session_factory() as session, session.begin():
                     await session.execute(
@@ -816,17 +928,17 @@ class IndexManager:
                         .values(status="INDEXED", error_message=None, updated_at=func.now())
                     )
 
-                    audit_filter = [AuditLog.doc_id == doc_id, AuditLog.vector_synced.is_(False)]
-                    if mark_audit_ids:
-                        audit_filter = [
-                            AuditLog.doc_id == doc_id,
-                            (AuditLog.vector_synced.is_(False))
-                            | (AuditLog.id.in_(mark_audit_ids)),
-                        ]
-                    audit_upd = await session.execute(
-                        update(AuditLog).where(*audit_filter).values(vector_synced=True)
-                    )
-                    synced_audits = int(audit_upd.rowcount or 0)
+                    if target_audit_ids:
+                        audit_upd = await session.execute(
+                            update(AuditLog)
+                            .where(
+                                AuditLog.doc_id == doc_id,
+                                AuditLog.id.in_(target_audit_ids),
+                                AuditLog.vector_synced.is_(False),
+                            )
+                            .values(vector_synced=True)
+                        )
+                        synced_audits = int(audit_upd.rowcount or 0)
 
                 return DocumentIndexResponse(
                     doc_id=doc_id,
@@ -836,7 +948,16 @@ class IndexManager:
                     vector_synced_audits=synced_audits,
                 )
             except Exception as exc:
-                # 半失败原子回滚：清除 Chroma 残余向量与 BM25 词条，置可重试失败态并记录原因
+                # 重索引/热同步在 Embedding 阶段（尚未改动旧索引）失败时，严禁删掉健康旧向量
+                if was_already_indexed and not index_mutated:
+                    logger.warning(
+                        "Re-index failed before mutating existing healthy index for doc %s: %s",
+                        doc_id,
+                        self._sanitize_index_error(exc),
+                    )
+                    raise
+
+                # 首次建索引或已开始写入后的半失败：清除残余向量与 BM25，置可重试失败态
                 await self._cleanup_chroma_doc_safe(doc_id)
                 await self._bm25.remove_doc(doc_id)
                 err_msg = f"向量建索引失败：{self._sanitize_index_error(exc)}"[:500]
@@ -903,7 +1024,7 @@ class IndexManager:
 
     async def delete_document(self, doc_id: uuid.UUID) -> DocumentDeleteResponse:
         """原子清理文档：Chroma 向量 -> BM25 内存词条 -> PostgreSQL 级联删 -> 本地文件清理。"""
-        async with self._index_lock:
+        async with self._get_doc_lock(doc_id):
             async with self._session_factory() as session:
                 doc = (
                     await session.execute(select(Document).where(Document.id == doc_id))
@@ -921,9 +1042,10 @@ class IndexManager:
                     ).scalar_one()
                 )
 
-            # 1. 删除 Chroma 向量（卸载至工作线程）
+            # 1. 删除 Chroma 向量（卸载至工作线程并持有写读互斥锁）
             def _delete_chroma() -> None:
-                self._get_collection().delete(where={"doc_id": str(doc_id)})
+                with self._chroma_lock:
+                    self._get_collection().delete(where={"doc_id": str(doc_id)})
 
             await asyncio.to_thread(_delete_chroma)
 

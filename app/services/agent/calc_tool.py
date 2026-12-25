@@ -12,6 +12,8 @@ _ALLOWED_FUNCTIONS: frozenset[str] = frozenset(
 _AGGREGATE_FUNCTIONS: frozenset[str] = frozenset({"sum", "min", "max"})
 _MAX_COLLECTION_ITEMS = 500
 _MAX_POWER_BASE_FOR_LARGE_EXP = Decimal("1e12")
+_MAX_RESULT_ABS_EXPONENT = 60
+_MAX_RESULT_CHARS = 128
 
 
 class CalcValidationError(ValueError):
@@ -26,20 +28,41 @@ class CalcToolResult(BaseModel):
     error: str | None = None
 
 
-def _format_decimal_plain(value: Decimal) -> str:
-    """将 Decimal 转为精确非科学计数法字符串，保留必要小数位并去除尾部冗余 0。"""
-    normalized = value.normalize()
-    if normalized == 0:
+def _ensure_safe_decimal(
+    value: Decimal,
+    *,
+    max_abs_exponent: int = _MAX_RESULT_ABS_EXPONENT,
+) -> Decimal:
+    """拒绝 Infinity / NaN 与极端数量级指数，防内存/字符串膨胀 DoS。"""
+    if not value.is_finite():
+        raise CalcValidationError("安全拦截：计算结果超出有限数值范围（禁止 Infinity / NaN）")
+    if value != 0 and abs(value.adjusted()) > max_abs_exponent:
+        raise CalcValidationError(
+            f"安全拦截：计算结果数量级（10^{value.adjusted()}）超过安全上限（±{max_abs_exponent}）"
+        )
+    return value
+
+
+def _format_decimal_plain(
+    value: Decimal,
+    *,
+    max_chars: int = _MAX_RESULT_CHARS,
+) -> str:
+    """将有限 Decimal 转为精确非科学计数法字符串，兼容 10**28 等大整数且严格限制长度。"""
+    _ensure_safe_decimal(value)
+    if value == 0:
         return "0"
-    sign, digits, exponent = normalized.as_tuple()
-    # 当 normalize() 产生正指数（如 1E+5）时用定点格式展开，避免科学计数法
-    if isinstance(exponent, int) and exponent > 0:
-        text = format(normalized.quantize(Decimal(1)), "f")
-    else:
-        text = format(normalized, "f")
+    # 直接定点格式化，避免 quantize(Decimal(1)) 在 29+ 位大整数（如 10**28）下报错
+    text = format(value, "f")
     if "." in text:
         text = text.rstrip("0").rstrip(".")
-    return "0" if text in {"-0", ""} else text
+    if text in {"-0", ""}:
+        return "0"
+    if len(text) > max_chars:
+        raise CalcValidationError(
+            f"安全拦截：计算结果字符长度（{len(text)}）超过安全上限（{max_chars}）"
+        )
+    return text
 
 
 def _ast_depth(node: ast.AST) -> int:
@@ -140,16 +163,17 @@ class SafeASTCalculator:
         *,
         allow_sequence: bool,
     ) -> tuple[Decimal | list[Decimal], str | None]:
-        # 1. 数字字面量（禁止 bool / str / bytes / None / complex）
+        # 1. 数字字面量（禁止 bool / str / bytes / None / complex / Infinity / NaN）
         if isinstance(node, ast.Constant):
             if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
                 raise CalcValidationError(
                     f"安全拦截：仅允许数值字面量，拒绝 {type(node.value).__name__}"
                 )
             try:
-                return Decimal(str(node.value)), None
+                dec = Decimal(str(node.value))
             except InvalidOperation as exc:
                 raise CalcValidationError(f"非法数值常量：{node.value}") from exc
+            return _ensure_safe_decimal(dec), None
 
         # 2. 一元运算 + / -
         if isinstance(node, ast.UnaryOp):
@@ -159,7 +183,8 @@ class SafeASTCalculator:
                 )
             operand, _ = self._eval_node(node.operand, allow_sequence=False)
             assert isinstance(operand, Decimal)
-            return (operand if isinstance(node.op, ast.UAdd) else -operand), None
+            res = operand if isinstance(node.op, ast.UAdd) else -operand
+            return _ensure_safe_decimal(res), None
 
         # 3. 二元运算 + / - / * / / / **
         if isinstance(node, ast.BinOp):
@@ -168,17 +193,17 @@ class SafeASTCalculator:
             assert isinstance(left, Decimal) and isinstance(right, Decimal)
 
             if isinstance(node.op, ast.Add):
-                return left + right, None
+                return _ensure_safe_decimal(left + right), None
             if isinstance(node.op, ast.Sub):
-                return left - right, None
+                return _ensure_safe_decimal(left - right), None
             if isinstance(node.op, ast.Mult):
-                return left * right, None
+                return _ensure_safe_decimal(left * right), None
             if isinstance(node.op, ast.Div):
                 if right == 0:
                     raise CalcValidationError("除数不能为零")
-                return left / right, None
+                return _ensure_safe_decimal(left / right), None
             if isinstance(node.op, ast.Pow):
-                return self._safe_pow(left, right), None
+                return _ensure_safe_decimal(self._safe_pow(left, right)), None
             raise CalcValidationError(f"安全拦截：禁止二元运算符 {type(node.op).__name__}")
 
         # 4. 列表 / 元组（仅允许作为聚合函数参数）
@@ -213,6 +238,8 @@ class SafeASTCalculator:
         raise CalcValidationError(f"安全拦截：禁止表达式节点 {type(node).__name__}")
 
     def _safe_pow(self, base: Decimal, exponent: Decimal) -> Decimal:
+        _ensure_safe_decimal(base)
+        _ensure_safe_decimal(exponent)
         if abs(exponent) > Decimal(self._max_exponent):
             raise CalcValidationError(
                 f"安全拦截：幂指数绝对值超过上限（最大 {self._max_exponent}）"
@@ -223,10 +250,18 @@ class SafeASTCalculator:
             raise CalcValidationError("除数不能为零：0 的负次幂无意义")
         if base < 0 and exponent != exponent.to_integral_value():
             raise CalcValidationError("不支持负数的非整数次幂")
+        # 预估结果数量级，阻断 ((((10**-100)**100)**99)) 等链式幂指数膨胀 DoS
+        if base != 0 and abs(base) != Decimal(1):
+            est_exp = abs(Decimal(base.adjusted()) * exponent)
+            if est_exp > Decimal(_MAX_RESULT_ABS_EXPONENT):
+                raise CalcValidationError(
+                    "安全拦截：幂运算结果数量级超过安全上限，拒绝高开销展开"
+                )
         try:
-            return base**exponent
+            result = base**exponent
         except (InvalidOperation, OverflowError) as exc:
             raise CalcValidationError(f"幂运算溢出或非法：{exc}") from exc
+        return _ensure_safe_decimal(result)
 
     def _eval_call(
         self,

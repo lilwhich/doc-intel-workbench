@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Annotated
 
@@ -18,14 +19,14 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.db.models import Document, DocumentChunk
 from app.db.session import get_db_session
-from app.errors import ConflictError, NotFoundError, ValidationFailedError
+from app.errors import ConflictError, FileTooLargeError, NotFoundError, ValidationFailedError
 from app.schemas.chat import DocumentDeleteResponse, DocumentIndexResponse
 from app.schemas.documents import (
     DocCategory,
@@ -37,7 +38,11 @@ from app.schemas.documents import (
     DocumentSummary,
     DocumentUploadResponse,
 )
-from app.services.demo_guard import enforce_upload_limits, forbid_public_delete
+from app.services.demo_guard import (
+    enforce_page_image_limits,
+    enforce_upload_limits,
+    forbid_public_delete,
+)
 from app.services.ingestion.file_validator import (
     build_safe_storage_path,
     ensure_path_within_dir,
@@ -62,6 +67,44 @@ def _get_app_settings(request: Request) -> Settings:
     return getattr(request.app.state, "settings", None) or get_settings()
 
 
+_UPLOAD_READ_CHUNK_BYTES = 64 * 1024
+_PAGE_IMAGE_CACHE_MAX_ENTRIES = 32
+
+
+def _get_page_image_cache(
+    request: Request,
+) -> OrderedDict[tuple[uuid.UUID, int, int, int], bytes]:
+    cache = getattr(request.app.state, "page_image_cache", None)
+    if cache is None:
+        cache = OrderedDict()
+        request.app.state.page_image_cache = cache
+    return cache
+
+
+async def _read_upload_with_limit(
+    file: UploadFile,
+    max_size_bytes: int,
+    *,
+    chunk_size: int = _UPLOAD_READ_CHUNK_BYTES,
+) -> bytes:
+    """分块流式读取上传文件，一旦超过 max_size_bytes 立即中止并抛 413，避免大包打爆内存。"""
+    buf = bytearray()
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        if len(buf) + len(chunk) > max_size_bytes:
+            raise FileTooLargeError(
+                f"文件大小超过限制（最大允许 {max_size_bytes} 字节）",
+                details={
+                    "max_size_bytes": max_size_bytes,
+                    "actual_size_bytes": len(buf) + len(chunk),
+                },
+            )
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 @router.post(
     "/upload",
     response_model=DocumentUploadResponse,
@@ -78,7 +121,7 @@ async def upload_document(
     settings = _get_app_settings(request)
     pipeline = _get_pipeline(request)
 
-    content = await file.read()
+    content = await _read_upload_with_limit(file, settings.max_upload_size_bytes)
     validated = validate_upload_bytes(
         file.filename,
         content,
@@ -104,22 +147,47 @@ async def upload_document(
         storage_path = build_safe_storage_path(
             settings.resolved_upload_dir, existing.id, validated.file_type
         )
+        # 原子条件抢占 FAILED 行，防止并发失败重传互杀或重复调度后台任务
+        claim_res = await session.execute(
+            update(Document)
+            .where(Document.id == existing.id, Document.status == "FAILED")
+            .values(
+                file_name=validated.display_name,
+                doc_category=doc_category,
+                storage_path=str(storage_path),
+                status="PENDING",
+                error_message=None,
+                version=Document.version + 1,
+                updated_at=func.now(),
+            )
+            .returning(Document.id)
+        )
+        claimed_id = claim_res.scalar_one_or_none()
+        if claimed_id is None:
+            await session.rollback()
+            existing_now = (await session.execute(existing_stmt)).scalar_one()
+            payload = DocumentUploadResponse(
+                doc_id=existing_now.id,
+                file_name=existing_now.file_name,
+                file_type=existing_now.file_type,  # type: ignore[arg-type]
+                file_hash=existing_now.file_hash,
+                doc_category=existing_now.doc_category,  # type: ignore[arg-type]
+                status=existing_now.status,  # type: ignore[arg-type]
+                deduplicated=True,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_200_OK, content=payload.model_dump(mode="json")
+            )
+
         await asyncio.to_thread(storage_path.write_bytes, validated.content)
-        existing.file_name = validated.display_name
-        existing.doc_category = doc_category
-        existing.storage_path = str(storage_path)
-        existing.status = "PENDING"
-        existing.error_message = None
-        existing.version += 1
-        existing.updated_at = func.now()  # type: ignore[assignment]
         await session.commit()
         background_tasks.add_task(pipeline.process_document, existing.id)
         payload = DocumentUploadResponse(
             doc_id=existing.id,
-            file_name=existing.file_name,
+            file_name=validated.display_name,
             file_type=existing.file_type,  # type: ignore[arg-type]
             file_hash=existing.file_hash,
-            doc_category=existing.doc_category,  # type: ignore[arg-type]
+            doc_category=doc_category,
             status="PENDING",
             deduplicated=False,
         )
@@ -306,27 +374,39 @@ async def retry_document(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DocumentRetryResponse:
     pipeline = _get_pipeline(request)
-    result = await session.execute(select(Document).where(Document.id == doc_id))
-    doc = result.scalar_one_or_none()
-    if doc is None:
-        raise NotFoundError(f"文档不存在：{doc_id}")
-
-    if doc.status != "FAILED":
+    # 原子条件抢占 FAILED 状态，彻底杜绝并发双击 /retry 互杀
+    claim_res = await session.execute(
+        update(Document)
+        .where(Document.id == doc_id, Document.status == "FAILED")
+        .values(
+            status="PENDING",
+            error_message=None,
+            version=Document.version + 1,
+            updated_at=func.now(),
+        )
+        .returning(Document.id, Document.version)
+    )
+    claimed = claim_res.first()
+    if claimed is None:
+        cur_status = (
+            await session.execute(select(Document.status).where(Document.id == doc_id))
+        ).scalar_one_or_none()
+        if cur_status is None:
+            raise NotFoundError(f"文档不存在：{doc_id}")
         raise ConflictError(
-            f"当前文档状态为 {doc.status}，仅允许对 FAILED 状态文档触发重试"
+            f"当前文档状态为 {cur_status}，仅允许对 FAILED 状态文档触发重试"
         )
 
-    doc.status = "PENDING"
-    doc.error_message = None
-    doc.version += 1
-    doc.updated_at = func.now()  # type: ignore[assignment]
     await session.commit()
+    claimed_id, claimed_version = claimed
+    background_tasks.add_task(pipeline.process_document, claimed_id)
+    return DocumentRetryResponse(doc_id=claimed_id, status="PENDING", version=int(claimed_version))
 
-    background_tasks.add_task(pipeline.process_document, doc_id)
-    return DocumentRetryResponse(doc_id=doc.id, status="PENDING", version=doc.version)
 
-
-@router.get("/{doc_id}/pages/{page_num}/image")
+@router.get(
+    "/{doc_id}/pages/{page_num}/image",
+    dependencies=[Depends(enforce_page_image_limits)],
+)
 async def get_document_page_image(
     doc_id: uuid.UUID,
     page_num: int,
@@ -345,6 +425,17 @@ async def get_document_page_image(
     if doc.file_type != "pdf":
         raise ValidationFailedError("仅 PDF 文档支持页面图像渲染")
 
+    cache = _get_page_image_cache(request)
+    cache_key = (doc.id, int(doc.version), page_num, int(settings.pdf_render_dpi))
+    cached_png = cache.get(cache_key)
+    if cached_png is not None:
+        cache.move_to_end(cache_key)
+        return Response(
+            content=cached_png,
+            media_type="image/png",
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+
     safe_path = ensure_path_within_dir(Path(doc.storage_path), settings.resolved_upload_dir)
     if not safe_path.exists():
         raise NotFoundError("文档原始文件不存在")
@@ -355,7 +446,16 @@ async def get_document_page_image(
         page_num,
         dpi=settings.pdf_render_dpi,
     )
-    return Response(content=png_bytes, media_type="image/png")
+    cache[cache_key] = png_bytes
+    cache.move_to_end(cache_key)
+    while len(cache) > _PAGE_IMAGE_CACHE_MAX_ENTRIES:
+        cache.popitem(last=False)
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 
 @router.post(

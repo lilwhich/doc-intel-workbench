@@ -126,11 +126,14 @@ class Settings(BaseSettings):
     demo_chat_rpm_per_ip: int = Field(default=6, ge=1)
     demo_chat_daily_per_ip: int = Field(default=40, ge=1)
     demo_upload_daily_per_ip: int = Field(default=5, ge=1)
+    demo_page_image_rpm_per_ip: int = Field(default=30, ge=1)
+    trust_proxy_headers: bool = False
 
     # M3 受控跨源 Agent、SQL AST 护栏与 AST 计算器配置
     sql_guard_max_rows: int = Field(default=50, ge=1, le=500)
     sql_statement_timeout_ms: int = Field(default=3000, ge=100, le=30000)
     sql_max_self_corrections: int = Field(default=2, ge=0, le=5)
+    sql_readonly_role: str = "doc_intel_sql_ro"
     calc_max_expr_length: int = Field(default=256, ge=16, le=2048)
     calc_max_ast_depth: int = Field(default=20, ge=4, le=100)
     calc_max_exponent: int = Field(default=100, ge=1, le=1000)

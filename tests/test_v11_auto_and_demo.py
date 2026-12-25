@@ -215,6 +215,7 @@ async def test_demo_mode_rate_limits_chat_blocks_delete_and_limits_upload(
         db_manager,
         ScriptedToolClient([]),
         demo_mode=True,
+        trust_proxy_headers=True,
         demo_chat_rpm_per_ip=2,
         demo_chat_daily_per_ip=40,
         demo_upload_daily_per_ip=2,

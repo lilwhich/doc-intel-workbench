@@ -19,6 +19,12 @@ ALLOWED_EXTENSIONS: dict[str, FileType] = {
 
 ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 
+# Office Open XML (.docx / .xlsx) ZIP 炸弹防线
+MAX_ZIP_ENTRIES = 2000
+MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_ZIP_COMPRESSION_RATIO = 100.0
+_ZIP_RATIO_MIN_UNCOMPRESSED_BYTES = 1024 * 1024  # 超过 1 MB 解压体积时严格校验压缩比
+
 
 @dataclass(frozen=True)
 class ValidatedUpload:
@@ -40,7 +46,14 @@ def sanitize_display_filename(raw_name: str | None, fallback_ext: str) -> str:
     return base
 
 
-def detect_and_validate_magic(content: bytes, expected_type: FileType) -> None:
+def detect_and_validate_magic(
+    content: bytes,
+    expected_type: FileType,
+    *,
+    max_zip_entries: int = MAX_ZIP_ENTRIES,
+    max_zip_uncompressed_bytes: int = MAX_ZIP_UNCOMPRESSED_BYTES,
+    max_zip_compression_ratio: float = MAX_ZIP_COMPRESSION_RATIO,
+) -> None:
     if expected_type == "pdf":
         if not content.startswith(b"%PDF-"):
             raise UnsupportedMediaTypeError("文件内容与 .pdf 后缀不匹配（非法 PDF 文件头）")
@@ -53,7 +66,43 @@ def detect_and_validate_magic(content: bytes, expected_type: FileType) -> None:
 
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as zf:
-            names = set(zf.namelist())
+            infos = zf.infolist()
+            if len(infos) > max_zip_entries:
+                raise ValidationFailedError(
+                    f"压缩文档包含条目数过多（{len(infos)} > {max_zip_entries}），疑似 ZIP 炸弹"
+                )
+            total_uncompressed = 0
+            total_compressed = 0
+            for info in infos:
+                if info.file_size < 0 or info.compress_size < 0:
+                    raise UnsupportedMediaTypeError(f"非法的 .{expected_type} 压缩条目头")
+                total_uncompressed += info.file_size
+                total_compressed += info.compress_size
+                if total_uncompressed > max_zip_uncompressed_bytes:
+                    raise FileTooLargeError(
+                        "压缩文档解压后总体积超过安全上限"
+                        f"（最大 {max_zip_uncompressed_bytes} 字节），疑似 ZIP 炸弹",
+                        details={
+                            "max_uncompressed_bytes": max_zip_uncompressed_bytes,
+                            "actual_uncompressed_bytes": total_uncompressed,
+                        },
+                    )
+                if info.file_size >= _ZIP_RATIO_MIN_UNCOMPRESSED_BYTES:
+                    entry_ratio = info.file_size / max(1, info.compress_size)
+                    if entry_ratio > max_zip_compression_ratio:
+                        raise ValidationFailedError(
+                            f"压缩文档单条目压缩比异常（{entry_ratio:.1f}x），疑似 ZIP 炸弹"
+                        )
+
+            effective_compressed = max(1, min(len(content), total_compressed or len(content)))
+            if total_uncompressed >= _ZIP_RATIO_MIN_UNCOMPRESSED_BYTES:
+                overall_ratio = total_uncompressed / effective_compressed
+                if overall_ratio > max_zip_compression_ratio:
+                    raise ValidationFailedError(
+                        f"压缩文档整体压缩比异常（{overall_ratio:.1f}x），疑似 ZIP 炸弹"
+                    )
+
+            names = {info.filename for info in infos}
     except zipfile.BadZipFile as exc:
         raise UnsupportedMediaTypeError(f"无法解析 .{expected_type} 压缩容器") from exc
 
