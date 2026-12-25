@@ -52,6 +52,7 @@ services:
       POSTGRES_PORT: 5432
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-doc_intel}
       CHROMA_PERSIST_DIR: /app/data/chroma
+      ANONYMIZED_TELEMETRY: "False"
       UPLOAD_DIR: /app/data/uploads
       DEMO_MODE: ${DEMO_MODE:-false}
       DEMO_CHAT_RPM_PER_IP: ${DEMO_CHAT_RPM_PER_IP:-6}

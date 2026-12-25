@@ -230,6 +230,9 @@ def test_docker_compose_enforces_2c2g_memory_limits_and_single_worker() -> None:
         "DEMO_CHAT_RPM_PER_IP",
         "DEMO_CHAT_DAILY_PER_IP",
         "DEMO_UPLOAD_DAILY_PER_IP",
+        "DEMO_PAGE_IMAGE_RPM_PER_IP",
+        "TRUST_PROXY_HEADERS",
+        "ANONYMIZED_TELEMETRY",
         "HTTPS_PROXY",
         "NO_PROXY",
     ):
@@ -245,14 +248,27 @@ def test_nginx_conf_disables_sse_buffering_and_sets_upload_limit() -> None:
     assert "chunked_transfer_encoding on;" in nginx
     assert "proxy_http_version 1.1;" in nginx
     assert "proxy_set_header Connection '';" in nginx
+    assert "proxy_set_header X-Real-IP $remote_addr;" in nginx
     assert "proxy_read_timeout 120s;" in nginx
 
 
-def test_deploy_vps_script_validates_env_health_and_seeds_demo_corpus() -> None:
+def test_deploy_vps_script_enforces_safe_env_parse_and_seed_before_app_order() -> None:
     script = (PROJECT_ROOT / "deploy" / "deploy-vps.sh").read_text(encoding="utf-8")
     assert script.startswith("#!/usr/bin/env bash")
     assert "set -euo pipefail" in script
-    assert "docker compose up -d --build" in script
-    assert "/health" in script
-    assert "scripts.seed_demo_corpus" in script
+    # 严禁危险的 source .env，必须走纯键值读取函数
+    assert "\nsource .env" not in script
+    assert "read_env_value()" in script
     assert "DEMO_MODE" in script
+    assert "/health" in script
+    assert "bm25_chunks" in script
+
+    # 验证冷启动顺序：先拉起 postgres -> run --rm 迁移与灌库 -> 再拉起在线 app nginx
+    idx_pg = script.index("docker compose up -d postgres")
+    idx_mig = script.index("docker compose run --rm app python -m app.db.migrate")
+    idx_seed = script.index(
+        "docker compose run --rm app python -m scripts.seed_demo_corpus --offline-fallback-only"
+    )
+    idx_app = script.index("docker compose up -d app nginx")
+    assert idx_pg < idx_mig < idx_seed < idx_app
+    assert "docker compose exec" not in script

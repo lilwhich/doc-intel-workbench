@@ -1118,3 +1118,103 @@ async def test_redteam_concurrent_retry_and_failed_reupload_are_atomic(
                 await session.execute(select(Document).where(Document.id == doc_id))
             ).scalar_one()
             assert doc.version == 3
+
+
+# ==============================================================================
+# 5. v1.4 Batch 2：去应试硬编码、死配置清理、归因修复与服务初始化/版本一致性回归
+# ==============================================================================
+
+
+def test_v14_prompts_free_of_exam_hardcoding_and_dead_config_removed() -> None:
+    root = Path(__file__).resolve().parent.parent
+    agent_prompt = (root / "configs" / "prompts" / "agent_system_v1.txt").read_text(
+        encoding="utf-8"
+    )
+    rag_prompt = (root / "configs" / "prompts" / "rag_answer_v1.txt").read_text(
+        encoding="utf-8"
+    )
+    for banned in ("HT-2026-0101", "超过1000万元是否需董事会审议", "2024年1月1日"):
+        assert banned not in agent_prompt
+        assert banned not in rag_prompt
+
+    # 死配置 router_llm_confirm_borderline 已彻底移除
+    assert not hasattr(Settings(_env_file=None), "router_llm_confirm_borderline")
+
+    # 版本号统一为 1.4.0
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'version = "1.4.0"' in pyproject
+
+
+def test_v14_citation_failure_analyzer_never_labels_pure_rag_as_tool_derived() -> None:
+    from scripts.analyze_citation_failures import _classify_record_offline
+
+    # 纯 RAG_ONLY 零工具调用且含等式心算 -> 归入 D，严禁误归为 A（工具派生值误杀）
+    cat_rag, _detail = _classify_record_offline(
+        {
+            "id": "L3-99",
+            "layer": "L3",
+            "route_type": "RAG_ONLY",
+            "question": "出差3晚4天最高报销多少？",
+            "answer_preview": "住宿 600 × 3 = 1,800 元 [C1]。",
+            "dropped_count": 1,
+            "is_refused": False,
+        },
+        chunks=[],
+        corpus_numbers=[],
+        matched_trace=None,
+    )
+    assert cat_rag == "D"
+
+    # 真实 HYBRID_AGENT 含工具调用 -> 允许归入 A
+    cat_agent, _detail2 = _classify_record_offline(
+        {
+            "id": "L3-99",
+            "layer": "L3",
+            "route_type": "HYBRID_AGENT",
+            "question": "出差3晚4天最高报销多少？",
+            "answer_preview": "住宿 600 × 3 = 1,800 元 [C1]。",
+            "dropped_count": 1,
+            "is_refused": False,
+        },
+        chunks=[],
+        corpus_numbers=[],
+        matched_trace=None,
+    )
+    assert cat_agent == "A"
+
+
+@pytest.mark.asyncio
+async def test_v14_main_app_builds_services_once_sets_version_and_logs_500(
+    tmp_path: Path, pg_test_db_url: str, db_manager: DatabaseManager, caplog
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url=pg_test_db_url,
+        upload_dir=tmp_path / "uploads",
+        chroma_persist_dir=tmp_path / "chroma",
+    )
+    app = create_app(
+        settings=settings,
+        db_manager=db_manager,
+        ocr_provider=StubOCRProvider(),
+        enable_extraction=False,
+        enable_indexing=False,
+    )
+    assert app.version == "1.4.0"
+    mgr_before_lifespan = app.state.index_manager
+
+    # 注入一个测试路由触发未捕获异常，验证 500 处理器写入 logger.exception 堆栈
+    @app.get("/_test_boom_v14")
+    async def _boom():
+        raise RuntimeError("boom-v14-stacktrace-check")
+
+    async with app.router.lifespan_context(app):
+        assert app.state.index_manager is mgr_before_lifespan
+        with caplog.at_level(logging.ERROR):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://testserver",
+            ) as client:
+                resp = await client.get("/_test_boom_v14")
+        assert resp.status_code == 500
+        assert "boom-v14-stacktrace-check" in caplog.text

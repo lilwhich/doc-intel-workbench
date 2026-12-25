@@ -186,4 +186,20 @@
 - **验证与当前边界**（[test_concurrency_and_recovery.py](../tests/test_concurrency_and_recovery.py)）：
   - 并发压测单测验证 CoW 重建与耗时 PDF 解析期间 `/health` 与并发检索无阻塞立即返回；故障注入单测 100% 覆盖“第 2/3 批 Embedding 429 回滚”与“启动前 3 份卡死文档 + 4 条幽灵向量自愈清零”；当前崩溃恢复采用启动对账转 `FAILED` + `/retry` 重跑模型（非自动断点续传队列）。
 
+---
+
+## Case 13：v1.4 源码级红队审计与纵深加固实录（P0，v1.4）
+
+- **复现来源**：对 `v1.3.0 (acf1bb8)` 的独立源码级红队审计与复现验证，全部对抗 Payload 与并发竞态故障已固化于 [test_redteam_v14_regressions.py](../tests/test_redteam_v14_regressions.py)
+- **审计复现出的 4 组 P0 漏洞**：
+  1. **SQL AST 护栏绕过与权限纵深缺口**：原全局收集 CTE 别名允许 `WITH audit_logs AS (SELECT * FROM audit_logs) SELECT * FROM audit_logs` 与 `pg_shadow` 同名遮蔽绕过表白名单；未禁 `WITH RECURSIVE` 与 `CROSS JOIN`/隐式笛卡尔积；危险函数黑名单漏掉 `table_to_xml*`、`database_to_xml`、`pg_ls_*`、`pg_sleep_for/until`、`pg_try_advisory_lock`、`repeat`、`regexp_matches`、`version`、`current_user`；`LIMIT` 仅钳位最外层未覆盖 `UNION` 与内层子查询；且只读查询仍以应用主连接角色执行。
+  2. **引用核验 6 类反幻觉绕过与门控子串漏洞**：带单位金额退化裸数字匹配导致 `第12条 → 12亿元`、`2026年 → 2026万元`；`_claim_base_and_tolerance` 给无小数整数带单位金额赋予 `0.5 × unit` 容差导致 `0亿元` 以 5000 万容差命中 `80万元`；百分比小数变体用原始子串 `in` 导致 `800%` 命中 `800000`；`万元` 上下文污染导致 `第12条 → 120,000元`；未校验正负号/涨跌方向、一位数与中文数值，且原文无年份时跳过 `1900–2099`；`runner.py` 对 SQL 结果 UUID/文本跑正则抽数并无条件派生 `v/100`；`gatekeeper.py` 子串匹配允许 `464511` 命中 `2464511024.69`。
+  3. **公网防刷、DoS 与并发竞态隐患**：`DEMO_MODE=true` 未拦截 `/reviews/{id}/resolve|reject`、`DemoGuard._events` 无容量上限、默认信任可伪造的 `X-Forwarded-For`；`calc_tool` 对 `((((10**-100)**100)**99))` 吐出 1MB 字符串、对 `1e309` 接受 `Infinity`、对 `10**28` 触发 `InvalidOperation`；上传整包读入内存且未校验 `.docx`/`.xlsx` ZIP 炸弹；并发提交最后两条 OPEN 复核项会把文档永久卡死在 `NEEDS_REVIEW`，且 `session.refresh(audit)` 位于热同步之前导致接口返回过期的 `vector_synced=false`；`index_document` 持全局锁做外部 Embedding、盲目清扫并发新审计、重索引遇 429 误删健康旧向量；`reconcile_on_startup` 漏检 Chroma 缺失向量（`expected - stored`）假报 clean；`/retry` 与失败重传非原子抢占存在双击互杀。
+  4. **VPS 冷启动 100% 拒答与 Prompt/归因/前端瑕疵**：原 `deploy-vps.sh` 用 `source .env` 且先启动在线 `app` 再 `docker compose exec` 灌库，导致在线 `uvicorn` 内存 `BM25MemoryIndex` 为空且跨进程抢占本地 ChromaDB；Prompt 含特定测试题字面、`config.py` 存在死配置 `router_llm_confirm_borderline`、`analyze_citation_failures.py` 将纯 RAG 零工具样本误归为工具派生误杀；前端缺 `INDEXING` 轮询与 SSE 提前 EOF 提示、加粗正则吞掉内部 `[C#]` 徽章、预置库外题穿帮。
+- **工程根治**：
+  1. **SQL 三重纵深防御**（[sql_tool.py](../app/services/agent/sql_tool.py)、[004_create_readonly_sql_role.sql](../app/db/migrations/004_create_readonly_sql_role.sql)）：改为词法作用域递归校验 `_validate_ast_scoped` + 严格只读分析函数白名单 + 递归 `LIMIT` 钳位 + 新增 PG 最小权限 `NOLOGIN` 角色 `doc_intel_sql_ro`（仅 3 张白名单表 `SELECT`）配合事务内条件 `SET LOCAL ROLE`；
+  2. **引用核验与门控全面收紧**（[citation_verifier.py](../app/services/retrieval/citation_verifier.py)、[runner.py](../app/services/agent/runner.py)、[gatekeeper.py](../app/services/cleaning/gatekeeper.py)）：补齐全部 6 类边界校验与纯数值工具单元格过滤，彻底消除假锚定与子串绕过；
+  3. **并发竞态与崩溃自愈根治**（[service.py](../app/services/review/service.py)、[index_manager.py](../app/services/retrieval/index_manager.py)、[documents.py](../app/api/documents.py)）：复核事务父 `documents` 行加 `SELECT ... FOR UPDATE` 并将 `refresh` 移至热同步后；`index_document` 改按 `doc_id` 细粒度锁 + Chroma `RLock` 互斥 + 精确 `audit_log_ids` 快照 + 429 保留健康旧向量；启动对账双向校验 `expected - stored`；`/retry` 与失败重传改为原子 `UPDATE ... WHERE id=:id AND status='FAILED'`；
+  4. **防刷/DoS 与冷启动、前端收尾**（[demo_guard.py](../app/services/demo_guard.py)、[calc_tool.py](../app/services/agent/calc_tool.py)、[file_validator.py](../app/services/ingestion/file_validator.py)、[deploy-vps.sh](../deploy/deploy-vps.sh)、[app.js](../frontend/js/app.js)、[api.js](../frontend/js/api.js)、[main.py](../app/main.py)）：补全复核 `403`、有界 LRU、默认直连 IP、`calc_tool` 指数/长度/有限值与 `10**28` 修复、流式 `413` 与 ZIP 炸弹拦截；`deploy-vps.sh` 改为纯键值解析 `.env` 与先 `postgres` → 离线 `run --rm` 迁移灌库 → 再启在线 `app`/`nginx` 并校验 `bm25_chunks > 0`；清理 Prompt 应试字面、死配置与前端 4 处体验缺陷，并消除 `main.py` 重复 `_build_services()` 与补齐 500/`/health` 异常堆栈日志。
+
 

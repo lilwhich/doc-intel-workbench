@@ -83,7 +83,7 @@ export function statusBadgeClass(status) {
   ) {
     return "status-badge is-ok";
   }
-  if (s === "HYBRID_AGENT" || s === "EXTRACTED" || s === "PARSED") {
+  if (s === "HYBRID_AGENT" || s === "EXTRACTED" || s === "PARSED" || s === "INDEXING") {
     return "status-badge is-accent";
   }
   if (

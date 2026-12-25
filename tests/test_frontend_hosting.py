@@ -125,3 +125,25 @@ def test_frontend_css_respects_anti_slop_and_motion_redlines() -> None:
     durations_ms = [int(m) for m in re.findall(r"(\d+)\s*ms", css)]
     assert durations_ms, "CSS 应定义明确的克制过渡时长"
     assert all(d <= 300 for d in durations_ms), f"存在超过 300ms 的动效时长: {durations_ms}"
+
+
+def test_frontend_v14_indexing_poll_sse_eof_bold_citations_and_preset() -> None:
+    html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+    app_js = (FRONTEND_DIR / "js" / "app.js").read_text(encoding="utf-8")
+    api_js = (FRONTEND_DIR / "js" / "api.js").read_text(encoding="utf-8")
+
+    # 1. INDEXING 纳入状态筛选与自动轮询集合
+    assert 'value="INDEXING"' in html
+    assert '"INDEXING"' in app_js
+
+    # 2. SSE 提前 EOF 检测（追踪 done / error 并在缺失时提示连接中断）
+    assert "receivedDone" in api_js and "receivedError" in api_js
+    assert "streamMeta.receivedDone" in app_js
+    assert "连接中断" in app_js
+
+    # 3. 预置演示题不含已穿帮的差旅标准，替换为纯库外题
+    assert "库外拒答（差旅标准）" not in app_js
+    assert "Python" in app_js and "GIL" in app_js
+
+    # 4. 加粗文本内部保留 [C#] 递归渲染而非纯 text 吞掉徽章
+    assert "appendInlineSegments(strong, tok.slice(2, -2), turn, finalized, false)" in app_js

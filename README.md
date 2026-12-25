@@ -1,6 +1,7 @@
 # DocIntel Workbench — 轻量级智能文档解析、清洗复核与跨源问答工作台
 
 [![CI](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml)
+![Version 1.4.0](https://img.shields.io/badge/Version-1.4.0-1d4ed8)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
@@ -76,17 +77,18 @@ flowchart LR
   - 声明式 YAML 清洗规则全程采用 `Decimal`（零浮点误差），全量落盘 `cleaning_lineage_logs`；
   - 独立评估 `TIER1_RULE`（必填/清洗/跨字段勾稽如大小写金额与分部合计数）、`TIER2_GROUNDING`（仅查原始 `content` 的 `rapidfuzz` 与数字防篡改锚定）、`TIER3_OCR_OR_CONSISTENCY`（OCR 置信度与换词双采样一致性）；
   - 人工在复核工作台修正后单事务更新台账、追加只增 `audit_logs` 并热同步 `structured_summary` 回 ChromaDB 与内存 BM25。
-- **受控跨源 Agent 纵深安全防御**：
-  - **Text-to-SQL 第一道防线**：`sqlglot (dialect="postgres")` 静态 AST 解析——强制单语句、仅放行只读 `SELECT`（封死数据修改 CTE 与嵌套写操作）、严格 3 表白名单（`contract_ledger` / `financial_metrics_ledger` / `documents`）、禁 `SELECT INTO` / `FOR UPDATE` / `pg_sleep` / `pg_read_file` 等危险函数、自动改写钳位 `LIMIT 50`；
-  - **Text-to-SQL 第二道防线**：PostgreSQL 内核级 `SET LOCAL TRANSACTION READ ONLY` + `SET LOCAL statement_timeout = '3000ms'`；
-  - **AST 安全计算器**：基于 `ast.parse(..., mode="eval")` + `Decimal` 精确运算，零 `eval()` / `exec()`，内置表达式长度、AST 深度与幂指数防 DoS 护栏。
-- **零构建原生精密前端工作台**：纯原生 HTML / CSS / ES Module JS（零外部 CDN、零未转义 `innerHTML`），支持 **`Auto | RAG | Agent`** 三态模式切换（默认 `Auto` 确定性快慢双路路由）、POST SSE 阶段进度与工具调用卡片、点击已核验 `[C#]` 在 PDF 原页图片上基于 `ResizeObserver` 像素级高亮 `bbox`、全链路 `trace_id` 调试器及左右对照人工复核台。
-- **单 Worker 并发韧性与启动崩溃自愈（v1.3）**：
+- **受控跨源 Agent 纵深安全防御（v1.4.0 红队加固）**：
+  - **Text-to-SQL 第一道防线**：`sqlglot (dialect="postgres")` 词法作用域递归 AST 护栏——强制单语句、仅放行只读 `SELECT`/集合运算、严格 3 表白名单（`contract_ledger` / `financial_metrics_ledger` / `documents`）、堵死非递归 CTE 同名遮蔽与前向引用、显式禁止 `WITH RECURSIVE` 与 `CROSS JOIN`/无条件笛卡尔积、严格只读分析函数白名单（彻底封死 `table_to_xml*` / `database_to_xml` / `pg_ls_*` / `pg_sleep*` / `pg_try_advisory_lock` / `repeat` / `regexp_matches` / `version` / `current_user` 等）、递归将 `LIMIT <= 50` 钳位扩展至 `UNION` 与子查询内层；
+  - **Text-to-SQL 第二/三道防线**：PostgreSQL 事务内 `SET LOCAL TRANSACTION READ ONLY` + `SET LOCAL statement_timeout = '3000ms'` + 最小权限只读角色 `SET LOCAL ROLE doc_intel_sql_ro`（仅授予 3 张业务表 `SELECT`）；
+  - **AST 安全计算器**：基于 `ast.parse(..., mode="eval")` + `Decimal` 精确运算，零 `eval()` / `exec()`，内置表达式长度、AST 深度、幂指数膨胀与输出字符上限护栏（阻断 `((((10**-100)**100)**99))`），拒绝 `Infinity`/`NaN`（`1e309` 必返 `ok=False`）并精确格式化大整数（如 `10**28`）；
+  - **反幻觉引用核验与上传防线**：`CitationVerifier` 禁止带单位数字丢单位裸匹配、收紧零值/整数容差、保留正负号与涨跌方向、校验一位数与常见中文数值、取消原文无年份时跳过 `1900–2099`，并仅豁免 SQL 纯数值单元格与 `safe_calc` 数值；上传接口采用 64KB 分块流式超限即 `413` 与 `.docx`/`.xlsx` ZIP 炸弹体积/压缩比拦截。
+- **零构建原生精密前端工作台**：纯原生 HTML / CSS / ES Module JS（零外部 CDN、零未转义 `innerHTML`），支持 **`Auto | RAG | Agent`** 三态模式切换（默认 `Auto` 确定性快慢双路路由）、POST SSE 阶段进度（含提前断流 EOF 异常提示）与工具调用卡片、修复加粗内部 `[C#]` 可点击徽章、点击已核验 `[C#]` 在 PDF 原页图片上基于 `ResizeObserver` 像素级高亮 `bbox`、全链路 `trace_id` 调试器、`INDEXING` 状态自动轮询及左右对照人工复核台。
+- **单 Worker 并发韧性与启动崩溃自愈（v1.3 + v1.4）**：
   - **零事件循环阻塞**：PDF 解析（`PyMuPDF`/`pdfplumber`）、文档切分、`jieba` 分词重建 BM25 与本地 ChromaDB 同步客户端调用全部通过 `asyncio.to_thread` 卸载至受控工作线程，后台长文档解析与建索引期间绝不阻塞并发 `/api/v1/chat/stream` SSE 流与 `/health`；
-  - **Copy-on-Write 无锁读 BM25**：写路径在后台工作线程构造全新不可变 `BM25Okapi` 快照后执行微秒级原子引用切换，并发查询全程无锁读只读快照；
-  - **原子化建索引回滚 + 启动一致性对账**：先在内存并发完成全部 Embedding 批次后再写 ChromaDB、原子切换 BM25 并提交 PG `INDEXED`；中途任一批次 429/超时立即回滚清理残余向量并置 `FAILED`（支持 `/retry`）；FastAPI `lifespan` 启动时自动将进程异常中断遗留在 `PARSING` / `EXTRACTING` / `INDEXING` 的文档恢复为 `FAILED` 并清除 ChromaDB“幽灵向量”，确保重启后 `PG (INDEXED chunks) == ChromaDB == BM25MemoryIndex` 严格一致；
+  - **Copy-on-Write 无锁读 BM25 + 细粒度并发锁**：写路径在后台工作线程构造全新不可变 `BM25Okapi` 快照后执行微秒级原子引用切换；`index_document` 按 `doc_id` 细粒度加锁（外部 Embedding 网络请求不再持全局锁）并配本地 Chroma 写读互斥锁，且仅对构造摘要前快照记录的精确 `audit_log_ids` 标 `vector_synced=True`；
+  - **原子建索引回滚 + 双向启动一致性对账 + 并发复核/重试防竞态**：已 `INDEXED` 文档重索引在 Embedding 阶段遇 429 未改动旧索引时严禁删掉健康旧向量；FastAPI `lifespan` 启动时同时清理 Chroma 幽灵向量（`stored - expected`）与检测缺失向量（`expected - stored`，安全降级受影响文档至 `EXTRACTED`），恢复卡死文档为 `FAILED`；复核事务首步对父 `documents` 行加 `SELECT ... FOR UPDATE` 防最后两条并发复核变砖并在热同步后刷新最新状态；`/retry` 与失败重传采用原子条件 `UPDATE ... WHERE id=:id AND status='FAILED'` 抢占防双击互杀；
   - **大文档多口径/多指标自适应召回**：库内切片超过阈值（默认 `> 200` 块）且问句包含双口径（如 `合并` + `母公司`）或 2 个以上并列财务指标时，确定性（0 LLM）将 `effective_top_k` 弹性放宽至 `8` 并执行双口径并行召回合并去重，同时在 `query_traces.retrieval_debug` 完整留痕。
-- **公网演示防刷护栏（`DEMO_MODE`）**：开启 `DEMO_MODE=true` 后自动生效内存滑动窗口单 IP 限流（对话 RPM / 每日对话与上传上限，超限 HTTP `429`）与公网防删保护（禁止 `DELETE` 预置演示文档，返回 HTTP `403`）；默认关闭不影响本地开发与 CI。
+- **公网演示防刷护栏（`DEMO_MODE`）与安全冷启动**：开启 `DEMO_MODE=true` 后自动生效有界 LRU（`max_keys=4096`）内存滑动窗口单 IP 限流（对话先全检 RPM/Daily 再落账、上传/页面图像限频返回 `429`）、默认不信任伪造代理头（`TRUST_PROXY_HEADERS=false`，受控 Nginx 容器后设为 `true` 并优先信任 `X-Real-IP`）、禁止公网 `DELETE` 文档与 `/reviews/{id}/resolve|reject` 修改（返回 `403`）；`deploy/deploy-vps.sh` 采用安全纯键值 `.env` 解析并先离线灌库再启在线 `app`，根治冷启动 BM25 为空导致 100% 拒答。
 
 ---
 
@@ -137,31 +139,31 @@ flowchart LR
 
 统一模型栈：Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4` + `qwen3-rerank`（`RAG_MIN_RERANK_SCORE = 0.55`），详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md) 与 [v1.1-citation-root-cause.md](docs/reports/v1.1-citation-root-cause.md)：
 
-| 消融版本 | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 引用核验通过率 | P50 / P95 延迟 | 平均 Token |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **V1: Dense-Only Baseline** *(v1.0)* | 90.0% | 80.0% | 50.0% | **75.0%** | 17.9% | **100.0%** | 0.0% | 0.0% | 3,461 / 6,328 ms | 1,611 |
-| **V2: Hybrid RRF (+BM25)** *(v1.0)* | 100.0% | 80.0% | 62.5% | **82.1%** | 17.9% | **100.0%** | 0.0% | 65.7% | 3,358 / 5,058 ms | 1,753 |
-| **V3 (v1.0): Full M2 RAG** | 90.0% | 100.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | 69.2% | 5,174 / 10,222 ms | 1,645 |
-| **V3 (v1.1): Full M2 RAG** | **100.0%** | 90.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | **`89.7%`** | 7,613 / 15,167 ms | 1,866 |
-| **V4: Pure Agent** *(v1.0)* | 100.0% | 100.0% | 87.5% | **96.4%** | 0.0% | 91.7% | 0.0% | 60.0% | 7,854 / 26,018 ms | 8,781 |
-| **V4.1: Auto Fast/Slow Router** *(v1.1 默认)* | **100.0%** | 90.0%* | **87.5%** | **92.9%*** | **0.0%** | **`100.0%`** | **`100.0%`** | **`86.1%`** | **8,036 / 18,764 ms** | **`3,963`** |
+| 消融版本 | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 引用核验通过率<br/>*(分母：带引用声明数)* | 无引用率 | P50 / P95 延迟 | 平均 Token |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **V1: Dense-Only Baseline** *(v1.0 基线)* | 90.0% | 80.0% | 50.0% | **75.0%** | 17.9% | **100.0%** | 0.0% | 0.0% | 100.0% | 3,461 / 6,328 ms | 1,611 |
+| **V2: Hybrid RRF (+BM25)** *(v1.0 基线)* | 100.0% | 80.0% | 62.5% | **82.1%** | 17.9% | **100.0%** | 0.0% | 65.7% | 26.1% | 3,358 / 5,058 ms | 1,753 |
+| **V3 (v1.0): Full M2 RAG** *(v1.0 基线)* | 90.0% | 100.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | 69.2% | 30.8% | 5,174 / 10,222 ms | 1,645 |
+| **V3 (v1.1): Full M2 RAG** *(v1.1 重跑)* | **100.0%** | 90.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | **`89.7%`** | **`11.5%`** | 7,613 / 15,167 ms | 1,866 |
+| **V4: Pure Agent** *(v1.0 基线)* | 100.0% | 100.0% | 87.5% | **96.4%** | 0.0% | 91.7% | 0.0% | 60.0% | 27.6% | 7,854 / 26,018 ms | 8,781 |
+| **V4.1: Auto Fast/Slow Router** *(v1.1 重跑)* | **100.0%** | 90.0%* | **87.5%** | **92.9%*** | **0.0%** | **`100.0%`** | **`100.0%`** | **`86.1%`** | **`14.3%`** | **8,036 / 18,764 ms** | **`3,963`** |
 
-> *注*：全表严格基于同一 `gemini-3.5-flash-lite` 模型栈对比（不混报异型号数据）。`V4.1` 在严格关键词+数值评测器下命中 `26/28`（`92.9%`），未命中的 `L2-23` / `L3-06` **全部财务金额与税额计算均 100% 准确**，仅缺合同编号字面回显，详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)。
+> *口径与版本说明*：全表严格基于同一 `gemini-3.5-flash-lite` 模型栈对比（`V1`/`V2`/`V4` 沿用 `v1.0` 基线，`V3`/`V4.1` 为 `v1.1` 重跑）；引用核验通过率分母为“带引用声明数”，表中已并列展示无引用率。`V4.1` 在严格关键词+数值评测器下命中 `26/28`（`92.9%`），未命中的 `L2-23` / `L3-06` **全部财务金额与税额计算均 100% 准确**，仅缺合同编号字面回显，详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)。`v1.4.0` 在源码级红队审计后进一步收紧了引用核验与 SQL 护栏，当前门禁口径较 `v1.1` 更为严格。
 >
-> **V4.1 快慢双路分路径耗时、成本与 OOD 路由实测（决策耗时 `< 20 μs`，零额外 LLM 调用）**：
-> - **路由准确率双口径汇报**（避免库内过拟合误导，详见 [v1.2-router-ood-report.md](docs/reports/v1.2-router-ood-report.md)）：
+> **V4.1 快慢双路分路径耗时、成本与规则快筛边界（决策耗时 `< 20 μs`，零额外 LLM 调用）**：
+> - **规则快筛定位与双口径实测**（详见 [v1.2-router-ood-report.md](docs/reports/v1.2-router-ood-report.md)）：`intent_router.py`（`rule-v2`）客观定位为**面向已知高频财务/合同句式的零延迟规则快筛**：
 >   - **100 题库内分层基准集**：`rule-v1` `100.0%`（`100/100`） → `rule-v2` **`100.0%`（`100/100`）**；
->   - **30 题自然口语化 OOD 对抗集**（刻意避开词表 + 注入条款干扰词）：`rule-v1` 基线暴露过拟合仅 **`40.0%`**（Slow 精确率 `0.0%`、召回率 `0.0%`） → `rule-v2` 泛化升级后升至 **`93.3%`（`28/30`）**（Slow 精确率 **`100.0%`（`13/13`）**、Slow 召回率 **`86.7%`（`13/15`）**，保留 2 例极端口语隐喻边界并输出 `borderline` 标记供可选轻量 LLM 二次确认）；
+>   - **30 题自然口语化对抗集**（同轮迭代用于暴露短板并校准）：`rule-v1` 基线仅 **`40.0%`** → `rule-v2` 校准后升至 **`93.3%`（`28/30`）**（Slow 精确率 **`100.0%`（`13/13`）**、Slow 召回率 **`86.7%`（`13/15`）**）；对未见新型口语改写与纯语用隐喻仍有漏判上限，生产级演进需按 `borderline=True` 灰区标记接入轻量分类器兜底；
 > - **Fast Path（V3 RAG，占 80% 流量：L1 / L2 / L4 / L5）**：P50 **`7.4 s`** / P95 **`11.2 s`**，平均 Token **`1,768`**；其中 **L4 库外拒答** P50 **`4.0 s`**、**`0` Token**（`100%` 零 LLM 短路）；
 > - **Slow Path（Agent，占 20% 流量：L3 跨源台账/统计/计算）**：P50 **`15.5 s`** / P95 **`30.6 s`**，平均 Token `12,742`，L3 跨源命中率保持 **`87.5%`**；
 > - **整体对比纯 Agent（V4）**：引用核验通过率 **`60.0% → 86.1%`（`+26.1 pp`）**（V3 同步 **`69.2% → 89.7%`**）、L4 零 LLM 短路与 L4+L5 拒答双 **`100.0%`**、整体平均 Token **`-54.9%`**（`8,781 → 3,963`）、整体 P95 延迟 **`-27.9%`**（`26,018 ms → 18,764 ms`）。
 
 ### 3.6 安全护栏与自动化测试门禁
 
-- **对抗 SQL 注入拦截率**：`39 / 39`（**`100%`**，含多语句堆叠、数据修改 CTE、`pg_sleep` / `pg_read_file`、非白名单表与跨 Schema 访问，外加真实 PG16 `READ ONLY` 事务与 `statement_timeout` 实测）；
-- **对抗计算表达式拦截率**：`30 / 30`（**`100%`**，含 `__import__` / `__subclasses__` / `eval` / 除零 / `10**1000000` DoS / AST 超深）；
+- **对抗 SQL 注入与绕过拦截率**：**`100%`**（含基础 `39/39` + `v1.4` 红队 `26/26`：非递归 CTE 同名遮蔽、`WITH RECURSIVE`、`CROSS JOIN`/笛卡尔积、`table_to_xml*`/`database_to_xml`/`pg_ls_*`/`pg_sleep_for`/`repeat`/`regexp_matches`/`version`/`current_user`、内层 `UNION`/子查询 `LIMIT` 钳位，以及真实 PG16 `READ ONLY` + `SET LOCAL ROLE doc_intel_sql_ro` 最小权限角色实测）；
+- **对抗计算表达式与上传防线拦截率**：**`100%`**（含基础 `30/30` + `v1.4` 红队 `((((10**-100)**100)**99))` 幂指数膨胀 DoS、`1e309` Infinity、`10**28` 格式化修复，及流式超限 `413` 与 `.docx`/`.xlsx` ZIP 炸弹体积/压缩比拦截）；
 - **前端安全与托管测试**：`0` 外部链接、`0` `eval`/`innerHTML` 漏洞、`5/5` 静态目录穿越拦截、真实浏览器 `1440×900` 与 `1280×800` 零控制台错误；
-- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`364 passed, 0 failed, 0 warnings`**（含 v1.3 CoW BM25 并发防阻塞、PDF 线程卸载、分批 Embedding 429 回滚、启动崩溃自愈去幽灵向量与多口径自适应召回单测，以及财务主表元级精度裁决、30 题口语 OOD 路由门禁、B1 反幻觉篡改、B2 `mode="auto"`、B3 `DEMO_MODE` 限流测试）。
+- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`428 passed, 0 failed, 0 warnings`**（含 `v1.4` 源码级红队回归、`v1.3` CoW BM25/崩溃自愈/自适应召回、`v1.2` 财务主表精度裁决与 30 题口语对抗集、B1–B3 全套正负面与真实 PG16+Chroma 集成测试）。
 
 ---
 
@@ -221,7 +223,7 @@ doc-intel-workbench/
 ├── eval/                    # 100 题分层评测集、30 题口语化 OOD 路由对抗集、阈值标定与 V1-V4.1 消融门禁脚本
 ├── frontend/                # 零构建纯原生 HTML/CSS/ES Module JS 工作台
 ├── scripts/                 # 演示语料幂等种子脚本、引用归因诊断脚本与退化扫描件脚本
-├── tests/                   # 364 项单元测试、并发/崩溃自愈、安全护栏与真实 PG16+Chroma 集成测试
+├── tests/                   # 428 项单元测试、v1.4 红队安全与并发竞态回归及真实 PG16+Chroma 集成测试
 ├── Dockerfile               # 多阶段非 root 精简生产镜像
 └── docker-compose.yml       # 2C2G 内存限额编排（PG16 + 单 Worker App + Nginx）
 ```
@@ -249,4 +251,4 @@ doc-intel-workbench/
 | **4. 结构化台账 Schema** | 固定**合同台账 + 财务指标台账**双表 Schema + 声明式 YAML 清洗规则 | 强类型 `CHECK` / `UNIQUE` 约束确保 SQL 聚合稳定性与 100% 脏数据拦截，避免宽 JSONB 查询失控 | 演进为**可配置动态 Schema 注册表**（按文档类别管理字段元数据、YAML 清洗规则与动态生成受控只读 SQL 视图白名单） |
 | **5. `tool_derived_numbers` 引用豁免边界** | 豁免当次 `safe_calc` / `sql_results` 真实返回值在带 `[C#]` 句中的误杀，同时严格拦截未经过工具的模型口算与数字篡改 | 解决跨源计算句被纯文档核验器大面积误杀的痛点（引用通过率 `60.0% → 86.1%`），并守住反幻觉底线 | 核验器保障“工具输出不被篡改”，但 **SQL 自身业务口径是否正确**（如漏加过滤条件）仍依赖只读护栏 + `sql_results` 透明展示供人工复核；后续可叠加语义口径断言与 SQL 模板校验 |
 
-> 补充说明：对于大规模单主体长文档库（如 943 切片完整年报），[v1.2 141 页压测报告](docs/reports/v1.2-full-141p-e2e-stress-report.md) 实测表明，同主体企业语境库外题的 `qwen3-rerank` Top-1 会上漂至 `0.570–0.672`（由 Layer 2 `100%` 兜底拒答），部署大型单主体知识库时可将 `RAG_MIN_RERANK_SCORE` 调高至 `0.70–0.75`；对于 30 题口语 OOD 中暴露的 2 例纯语用隐喻路由漏判，可通过已预留的 `router_llm_confirm_borderline` 开关对 `borderline=True` 灰区流量接入极小模型二次确认。
+> 补充说明：对于大规模单主体长文档库（如 943 切片完整年报），[v1.2 141 页压测报告](docs/reports/v1.2-full-141p-e2e-stress-report.md) 实测表明，同主体企业语境库外题的 `qwen3-rerank` Top-1 会上漂至 `0.570–0.672`（由 Layer 2 `100%` 兜底拒答），部署大型单主体知识库时可将 `RAG_MIN_RERANK_SCORE` 调高至 `0.70–0.75`；对于 `intent_router.py` 规则快筛在未见口语改写上的漏判上限，后续生产级演进可基于已落盘的 `borderline=True` 灰区标记接入轻量分类器兜底。

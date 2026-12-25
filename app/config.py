@@ -142,7 +142,6 @@ class Settings(BaseSettings):
     agent_timeout_seconds: float = Field(default=45.0, gt=0)
     agent_system_prompt_file: str = "agent_system_v1.txt"
     sql_schema_context_file: str = "sql_schema_context_v1.txt"
-    router_llm_confirm_borderline: bool = False
 
     @property
     def effective_database_url(self) -> str:

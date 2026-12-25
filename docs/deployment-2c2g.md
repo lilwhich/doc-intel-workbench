@@ -49,11 +49,14 @@
 | `DEMO_CHAT_RPM_PER_IP` | 单 IP 每分钟对话限流（仅 `DEMO_MODE=true` 生效） | `6` |
 | `DEMO_CHAT_DAILY_PER_IP` | 单 IP 每日对话限流（仅 `DEMO_MODE=true` 生效） | `40` |
 | `DEMO_UPLOAD_DAILY_PER_IP` | 单 IP 每日上传/重试/建索引限流（仅 `DEMO_MODE=true` 生效） | `5` |
+| `DEMO_PAGE_IMAGE_RPM_PER_IP` | 单 IP 每分钟 PDF 页面图像渲染限流（仅 `DEMO_MODE=true` 生效） | `30` |
+| `TRUST_PROXY_HEADERS` | 是否信任反代头 `X-Real-IP`（直连默认 `false` 防伪造；`docker-compose.yml` 在受控 Nginx 后默认透传 `true`） | `true`（容器内） |
+| `ANONYMIZED_TELEMETRY` | 关闭 ChromaDB 匿名遥测外呼（`docker-compose.yml` 已默认置 `False`） | `False` |
 | `HTTPS_PROXY` *(可选)* | 国内云主机访问 Gemini API 的出站代理地址（海外主机留空） | `http://host.docker.internal:7890` |
 | `NO_PROXY` *(可选)* | 不走代理直连列表（保障本地 PG 与阿里云百炼直连低延迟） | `localhost,127.0.0.1,postgres,dashscope.aliyuncs.com` |
 
 > **公网演示防刷护栏说明（`DEMO_MODE=true`）**：
-> 开启后生效三道内存滑动窗口护栏（与单 Worker 架构一致）：① `/api/v1/chat` 与 `/api/v1/chat/stream` 单 IP 每分钟/每日限频，超限返回 HTTP `429` 与友好提示；② `/api/v1/documents/upload`、`/{doc_id}/retry`、`/{doc_id}/index` 单 IP 每日限频防刷；③ 禁止公网 `DELETE /api/v1/documents/{doc_id}` 删除预置演示文档（统一返回 HTTP `403`）。默认 `false` 不影响本地开发与 CI。
+> 开启后生效四道有界 LRU 内存滑动窗口护栏（与单 Worker 架构一致）：① `/api/v1/chat` 与 `/api/v1/chat/stream` 单 IP 每分钟/每日限频（先全检后落账，超限返回 HTTP `429`）；② `/api/v1/documents/upload`、`/{doc_id}/retry`、`/{doc_id}/index` 与 `/pages/{page_num}/image` 限频防刷；③ 禁止公网 `DELETE /api/v1/documents/{doc_id}` 删除预置文档（HTTP `403`）；④ 禁止公网 `POST /api/v1/reviews/{id}/resolve` 与 `/reject` 修改预置台账与审计日志（HTTP `403`）。默认 `false` 不影响本地开发与 CI。
 
 ---
 
@@ -61,7 +64,7 @@
 
 ### 方式一：使用一键部署脚本（推荐）
 
-仓库内置了 `deploy/deploy-vps.sh`，可在 Ubuntu 22.04+ / Debian 12+ 宿主机自动完成环境检查、`.env` 必填项与占位符校验、`docker compose up -d --build`、等待 `/health` 返回 HTTP 200 以及幂等执行演示语料初始化：
+仓库内置了 `deploy/deploy-vps.sh`，采用**安全纯键值 `.env` 解析**与**先离线灌库、再拉起在线服务**的冷启动顺序，避免在 `uvicorn` 在线进程启动后用 `docker compose exec` 写本地 ChromaDB 引发跨进程抢占与进程内 `BM25MemoryIndex` 为空导致 100% 拒答的问题：
 
 ```bash
 # 确认已填写 .env（公网演示建议设置 DEMO_MODE=true）后一键部署
@@ -71,20 +74,23 @@ bash deploy/deploy-vps.sh
 bash deploy/deploy-vps.sh --skip-seed
 ```
 
-### 方式二：分步手动执行
+### 方式二：分步手动执行（严格遵守冷启动顺序）
 
 ```bash
-# 1. 后台构建并拉起 postgres -> app（自动执行 001/002 SQL 迁移）-> nginx
-docker compose up -d --build
-
-# 2. 查看服务健康状态（确认 postgres 与 app 均为 healthy）
+# 1. 构建镜像并仅先拉起 postgres，等待其 healthy
+docker compose build app
+docker compose up -d postgres
 docker compose ps
 
-# 3. 探活校验（应返回 HTTP 200，db_ok=true，无任何密钥字段）
-curl -fsS http://127.0.0.1/health
+# 2. 在线 app 启动前，用一次性容器完成迁移与幂等灌库（写入 PG + ChromaDB）
+docker compose run --rm app python -m app.db.migrate
+docker compose run --rm app python -m scripts.seed_demo_corpus --offline-fallback-only
 
-# 4. 一键幂等导入 5 份演示语料（年报精简样本 + 审批/差旅制度 + 3 份合同，含 1 份常驻 OPEN 复核项）
-docker compose exec app python -m scripts.seed_demo_corpus --offline-fallback-only
+# 3. 再启动在线 app（lifespan 自动全量加载 BM25）与 nginx
+docker compose up -d app nginx
+
+# 4. 探活校验（应返回 HTTP 200，db_ok=true 且 bm25_chunks > 0，无任何密钥字段）
+curl -fsS http://127.0.0.1/health
 ```
 
 启动完成后直接浏览器访问 `http://<服务器公网IP>/` 即可进入零构建原生工作台（含文档库、跨源流式问答、Trace 调试器与左右对照人工复核工作台）。
@@ -126,4 +132,6 @@ docker run --rm -v doc-intel-workbench_chroma_data:/src:ro -v "$(pwd)/backups:/d
   tar czf "/dst/chroma_$(date +%Y%m%d_%H%M%S).tar.gz" -C /src .
 ```
 
-> **快速重建向量索引提示**：由于 PostgreSQL `document_chunks` 是唯一事实源，即使 `chroma_data` 卷丢失，也可在恢复 PostgreSQL 后对每个文档调用 `POST /api/v1/documents/{doc_id}/index` 完整重建 Chroma 向量与内存 BM25。
+> **快速重建向量索引与大文档同步建索引超时边界提示**：
+> - 由于 PostgreSQL `document_chunks` 是唯一事实源，即使 `chroma_data` 卷丢失，FastAPI 启动对账（`reconcile_on_startup`）也会自动检测缺失向量并将受影响文档安全降级为 `EXTRACTED`，随后调用 `POST /api/v1/documents/{doc_id}/index` 即可完整重建 Chroma 向量与内存 BM25；
+> - **同步建索引超时边界与 Nginx 调优**：`POST /api/v1/documents/{doc_id}/index` 当前为同步请求。在 141 页完整年报（`943` 切片、95 批 `Semaphore(4)` 外部 Embedding API）实测中，全量建索引耗时约 **`104 s`**，已略超 `deploy/nginx.conf` 中普通 `location /` 默认的 `proxy_read_timeout 90s`。常规几十页文档（`< 15 s`）不受影响；若需经 Nginx 对百页级大报告手动触发同步 `/index`，建议将 `deploy/nginx.conf` 中 `proxy_read_timeout` / `proxy_send_timeout` 调高至 `180s`–`240s`，或通过 `/upload` 后台异步自动建索引路径完成入库。

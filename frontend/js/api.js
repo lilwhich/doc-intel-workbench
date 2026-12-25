@@ -155,6 +155,8 @@ export async function streamChat(payload, { signal, onEvent }) {
   const reader = resp.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
+  let receivedDone = false;
+  let receivedError = false;
 
   const dispatchBlock = (rawBlock) => {
     const trimmed = rawBlock.trim();
@@ -168,7 +170,17 @@ export async function streamChat(payload, { signal, onEvent }) {
         dataLines.push(rawLine.slice(5).trim());
       }
     }
-    if (!dataLines.length) return;
+    if (eventName === "done") {
+      receivedDone = true;
+    } else if (eventName === "error") {
+      receivedError = true;
+    }
+    if (!dataLines.length) {
+      if (eventName === "done") {
+        onEvent(eventName, {});
+      }
+      return;
+    }
     const joined = dataLines.join("\n");
     try {
       const parsed = JSON.parse(joined);
@@ -195,4 +207,6 @@ export async function streamChat(payload, { signal, onEvent }) {
   if (buffer.trim()) {
     dispatchBlock(buffer);
   }
+
+  return { receivedDone, receivedError };
 }

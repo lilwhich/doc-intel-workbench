@@ -3,7 +3,10 @@
 > **评测数据集**：`rag_agent_eval_v1.json`（总题库 100 题，等比例分层样本量 **40 题**）  
 > **执行模式**：`live_api` | **统一模型栈**：Gemini `gemini-3.5-flash-lite` + Embedding `text-embedding-v4` + Rerank `qwen3-rerank`  
 > **Layer 1 拒答阈值**：`RAG_MIN_RERANK_SCORE = 0.55` | **RPM 节流**：`12.0`  
-> **基线复用说明**：`V1`、`V2`、`V4` 沿用 `v1.0.0` 同模型同题集实测基线（`eval/reports/ablation_report.json`）；`V3 (v1.1)` 与 `V4.1 (v1.1 Auto Router)` 基于 `v1.1` 新代码在同模型栈全量重跑（原始落盘见 `eval/reports/ablation_v11_report.json`）。
+> **基线复用与指标口径说明**：
+> - `V1`、`V2`、`V4` 沿用 `v1.0.0` 同模型同题集实测基线（`eval/reports/ablation_report.json`）；`V3 (v1.1)` 与 `V4.1 (v1.1 Auto Router)` 基于 `v1.1` 新代码在同模型栈全量重跑（原始落盘见 `eval/reports/ablation_v11_report.json`）；
+> - **引用核验通过率分母为“带引用声明数”**（`verified_citations / (verified_citations + dropped_citations)`），故表中同步并列展示**无引用率（`uncited_rate`）**避免遗漏未标引用样本；
+> - **`v1.4` 审计后收紧说明**：在 `v1.4.0` 源码级红队审计后，系统进一步收紧了 `CitationVerifier`（禁止带单位数字丢单位裸匹配、收紧零值与整数容差、百分比边界校验、消除 `万元` 上下文污染条款号、保留正负号与涨跌方向、补一位数与中文数值校验、取消 `1900–2099` 跳过及严格限制工具派生纯数值）与 SQL 护栏（作用域 CTE 校验、严格只读分析函数白名单与 PG 最小权限只读角色），上述历史消融数据采集于 `v1.0`/`v1.1` 版本，后续若在 `v1.4+` 重跑预计无水通过率口径将更为严格。
 
 ---
 
@@ -24,7 +27,7 @@
 
 ## 2. V4.1 快慢双路分路径耗时与成本拆解（`mode="auto"`）
 
-轻量确定性路由器 `app/services/agent/intent_router.py`（零额外 LLM 调用，决策耗时 `< 50 μs`）在 100 题全集与 40 题分层抽样上均达成 **100%（100/100）路径分流准确率**：
+轻量确定性规则快筛器 `app/services/agent/intent_router.py`（零额外 LLM 调用，决策耗时 `< 50 μs`）在 100 题库内基准集上达成 `100% (100/100)` 分流（其在 30 题口语化对抗集上的真实漏判边界与演进方向见 [v1.2-router-ood-report.md](v1.2-router-ood-report.md)）：
 
 | 执行路径 | 覆盖题型与占比 | 样本量 | P50 延迟 | P95 延迟 | 平均 Token | 核心收益 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |

@@ -53,9 +53,9 @@ const PRESET_QUESTIONS = [
     question: "2024 年食品业和电商业的营业收入分别是多少？",
   },
   {
-    label: "库外拒答（差旅标准）",
+    label: "库外拒答（Python GIL）",
     mode: "auto",
-    question: "公司员工去一线城市出差的住宿报销标准是多少？",
+    question: "Python 中 asyncio 的事件循环和 GIL 有什么关系？",
   },
   {
     label: "库内陷阱拒答（广东省）",
@@ -425,9 +425,11 @@ function renderAnswerWithCitations(turn, finalized) {
   flushList();
 }
 
-function appendInlineSegments(parent, lineText, turn, finalized) {
-  // Split out citations [C1] / [C1, C2], inline `code`, and **bold** safely
-  const tokenRe = /(\[\s*C\d+(?:\s*[,，]\s*C\d+)*\s*\]|`[^`]+`|\*\*[^*]+\*\*)/gi;
+function appendInlineSegments(parent, lineText, turn, finalized, allowBold = true) {
+  // Split out citations [C1] / [C1, C2], inline `code`, and **bold** safely without swallowing [C#]
+  const tokenRe = allowBold
+    ? /(\[\s*C\d+(?:\s*[,，]\s*C\d+)*\s*\]|`[^`]+`|\*\*[^*]+\*\*)/gi
+    : /(\[\s*C\d+(?:\s*[,，]\s*C\d+)*\s*\]|`[^`]+`)/gi;
   let lastIndex = 0;
   let match = tokenRe.exec(lineText);
 
@@ -449,8 +451,10 @@ function appendInlineSegments(parent, lineText, turn, finalized) {
       }
     } else if (tok.startsWith("`") && tok.endsWith("`")) {
       parent.appendChild(el("code", { className: "inline-code", text: tok.slice(1, -1) }));
-    } else if (tok.startsWith("**") && tok.endsWith("**")) {
-      parent.appendChild(el("strong", { text: tok.slice(2, -2) }));
+    } else if (allowBold && tok.startsWith("**") && tok.endsWith("**")) {
+      const strong = el("strong");
+      appendInlineSegments(strong, tok.slice(2, -2), turn, finalized, false);
+      parent.appendChild(strong);
     } else {
       parent.appendChild(document.createTextNode(tok));
     }
@@ -651,7 +655,7 @@ async function handleSendChat(question) {
   let traceEv = null;
 
   try {
-    await streamChat(payload, {
+    const streamMeta = await streamChat(payload, {
       signal: state.abortController.signal,
       onEvent: (eventName, data) => {
         if (eventName === "stage") {
@@ -724,7 +728,18 @@ async function handleSendChat(question) {
         container.scrollTop = container.scrollHeight;
       },
     });
-    hint.textContent = "完成";
+    if (streamMeta && streamMeta.receivedError) {
+      hint.textContent = "异常";
+    } else if (!streamMeta || !streamMeta.receivedDone) {
+      const eofMsg = "连接中断：流式响应在完成前意外断开（未收到 done 事件），内容可能不完整，请重试。";
+      hint.textContent = "连接中断";
+      turn.refusalSlot.hidden = false;
+      clear(turn.refusalSlot);
+      turn.refusalSlot.appendChild(el("div", { className: "alert-box is-err", text: eofMsg }));
+      showToast("流式连接意外中断，请重试", "err");
+    } else {
+      hint.textContent = "完成";
+    }
   } catch (err) {
     if (err && err.name === "AbortError") {
       hint.textContent = "已中断";
@@ -1644,7 +1659,7 @@ function scheduleAutoPoll(allDocs) {
     window.clearTimeout(state.pollTimer);
     state.pollTimer = null;
   }
-  const activeStatuses = new Set(["PENDING", "PARSING", "PARSED", "EXTRACTING"]);
+  const activeStatuses = new Set(["PENDING", "PARSING", "PARSED", "EXTRACTING", "INDEXING"]);
   if (allDocs.some((d) => activeStatuses.has(d.status))) {
     state.pollTimer = window.setTimeout(() => {
       void refreshDocuments();

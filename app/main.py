@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -41,6 +42,8 @@ from app.services.retrieval.hybrid_retriever import HybridRetriever
 from app.services.retrieval.index_manager import IndexManager
 from app.services.retrieval.rag_service import RAGService
 from app.services.review.service import PostReviewSyncHook, ReviewService
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -157,27 +160,27 @@ def create_app(
         for key, val in services.items():
             setattr(target_app.state, key, val)
 
+    services = _build_services()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         cfg.resolved_chroma_dir.mkdir(parents=True, exist_ok=True)
         cfg.resolved_upload_dir.mkdir(parents=True, exist_ok=True)
         set_db_manager(manager)
-        services = _build_services()
-        _attach_state(app, services)
-        idx_mgr: IndexManager = services["index_manager"]  # type: ignore[assignment]
+        idx_mgr: IndexManager = app.state.index_manager
         app.state.last_reconciliation = await idx_mgr.reconcile_on_startup()
         yield
         await manager.dispose()
 
     app = FastAPI(
         title=cfg.app_name,
-        version="0.4.0",
+        version="1.4.0",
         debug=cfg.debug,
         lifespan=lifespan,
     )
 
-    # 便于未通过 lifespan 触发时的默认初始化兜底
-    _attach_state(app, _build_services())
+    # 仅构造一次服务并挂载到 app.state，避免模块加载与 lifespan 启动重复初始化
+    _attach_state(app, services)
     if db_manager is not None:
         set_db_manager(manager)
 
@@ -210,7 +213,13 @@ def create_app(
         )
 
     @app.exception_handler(Exception)
-    async def handle_unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception(
+            "Unhandled exception on %s %s",
+            request.method,
+            request.url.path,
+            exc_info=exc,
+        )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={
@@ -241,6 +250,7 @@ def create_app(
                 )
             db_ok = True
         except Exception:
+            logger.exception("Health check database probe failed")
             db_ok = False
 
         payload = {
