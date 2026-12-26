@@ -1,7 +1,7 @@
 # DocIntel Workbench — 轻量级智能文档解析、清洗复核与跨源问答工作台
 
 [![CI](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml)
-![Version 1.4.0](https://img.shields.io/badge/Version-1.4.0-1d4ed8)
+![Version 1.5.0](https://img.shields.io/badge/Version-1.5.0-1d4ed8)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
@@ -135,35 +135,40 @@ flowchart LR
 | 上市公司《南方黑芝麻2024年年度报告》11 页精华样本 | 财报 / **11 页** / `41` 块 | `12,129 ms` | 拦截 `1` 项（`1.14%` 分部抵销勾稽）→ 核销热同步 `1/1 TRUE` | Slow Agent 准确算出食品业营收占比 `72.76%` 并查证 `28,009,042.46元` 分部间抵销；库外题 `3,434 ms` **`0` Token** 短路拒答 |
 | **《南方黑芝麻2024年年度报告全文.pdf》（v1.2 全量压测）** | 财报 / **141 页** / **`943` 块** | 解析+抽取 `26.6 s`（RSS `+40.9 MB`）<br/>95 批 `Semaphore(4)` 建索引 **`104.3 s`**（原串行 `411.4 s` 提速 `3.94×`） | 财务主表元级优先级精确落库 `2,464,511,024.69`（零 `24.69` 元取整丢失）；P127 分部周期触发 `2` 项 `TIER2` 核销热同步 `2/2 TRUE`；**PG=Chroma=BM25=943 三方一致** | 7 题高难度实测：跨百页定位（`S2`）与跨页长表（`S3`）引用 **`4/4` 通过**；Slow Agent（`S4`）2 步算出 `72.76%` 与抵销 `28,009,042.46元`；**暴露真实规模效应**：同主体企业语境库外题（`S5`–`S7`）Rerank Top-1 漂移至 `0.570–0.672` 穿透 `0.55`，但 **Layer 2 `3/3` 零幻觉兜底拒答**（纯库外题 `S8`/`S9` 为 `0.262–0.371` 仍零 Token 短路） |
 
-### 3.5 M4 / v1.1 V1–V4.1 真实 API 消融对比（40 题 5 层等比例分层抽样）
+### 3.5 v1.5 统一口径实测（100 题全量 V3 / V4.1 + 40 题同版本 V1–V4.1 对齐消融）
 
-统一模型栈：Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4` + `qwen3-rerank`（`RAG_MIN_RERANK_SCORE = 0.55`），详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md) 与 [v1.1-citation-root-cause.md](docs/reports/v1.1-citation-root-cause.md)：
+在冻结的 `v1.5` 代码（含 `v1.4` 源码级红队反幻觉/安全收紧 + `v1.5` 已核准台账视图 `v_approved_*`、SQL 语义防错账告警、大文档分布感知 Layer 1 门控与 `router_borderline_policy="conservative_slow"`）与统一模型栈（Gemini `gemini-3.5-flash-lite` + 阿里云百炼 `text-embedding-v4` + `qwen3-rerank`，`RAG_MIN_RERANK_SCORE = 0.55`、`--rpm 12 --resume`）下**同版本全量重跑（零混拼 `v1.0`/`v1.1` 旧数据）**，完整归因见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)：
 
-| 消融版本 | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 引用核验通过率<br/>*(分母：带引用声明数)* | 无引用率 | P50 / P95 延迟 | 平均 Token |
+#### （1）100 题全量 `V3 + V4.1` 实测汇总（L1=25 / L2=25 / L3=20 / L4=15 / L5=15）
+
+| 版本（冻结 `v1.5` 实测） | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 严格引用核验率<br/>*(分母：带引用声明数)* | 无引用率 | P50 / P95 延迟 | 平均 Token |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **V1: Dense-Only Baseline** *(v1.0 基线)* | 90.0% | 80.0% | 50.0% | **75.0%** | 17.9% | **100.0%** | 0.0% | 0.0% | 100.0% | 3,461 / 6,328 ms | 1,611 |
-| **V2: Hybrid RRF (+BM25)** *(v1.0 基线)* | 100.0% | 80.0% | 62.5% | **82.1%** | 17.9% | **100.0%** | 0.0% | 65.7% | 26.1% | 3,358 / 5,058 ms | 1,753 |
-| **V3 (v1.0): Full M2 RAG** *(v1.0 基线)* | 90.0% | 100.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | 69.2% | 30.8% | 5,174 / 10,222 ms | 1,645 |
-| **V3 (v1.1): Full M2 RAG** *(v1.1 重跑)* | **100.0%** | 90.0% | 50.0% | **82.1%** | 7.1% | **100.0%** | **100.0%** | **`89.7%`** | **`11.5%`** | 7,613 / 15,167 ms | 1,866 |
-| **V4: Pure Agent** *(v1.0 基线)* | 100.0% | 100.0% | 87.5% | **96.4%** | 0.0% | 91.7% | 0.0% | 60.0% | 27.6% | 7,854 / 26,018 ms | 8,781 |
-| **V4.1: Auto Fast/Slow Router** *(v1.1 重跑)* | **100.0%** | 90.0%* | **87.5%** | **92.9%*** | **0.0%** | **`100.0%`** | **`100.0%`** | **`86.1%`** | **`14.3%`** | **8,036 / 18,764 ms** | **`3,963`** |
+| **V3: Full M2 RAG** *(100 题)* | **100.0%** | **92.0%** | 50.0% | **82.9%** (`58/70`) | 4.3% | **100.0%** (`30/30`) | **100.0%** (`15/15`) | `73.3%` (`74/101`) | `17.9%` | `6,006 / 9,422 ms` | `1,820` |
+| **V4.1: Auto Fast/Slow Router** *(100 题)* | **100.0%** | **92.0%** | **90.0%** | **`94.3%`** (`66/70`)* | **0.0%** | **`96.7%`** (`29/30`) | **`100.0%`** (`15/15`) | **`85.1%`** (`80/94`) | **`11.3%`** | **`7,394 / 17,187 ms`** | **`4,639`** |
 
-> *口径与版本说明*：全表严格基于同一 `gemini-3.5-flash-lite` 模型栈对比（`V1`/`V2`/`V4` 沿用 `v1.0` 基线，`V3`/`V4.1` 为 `v1.1` 重跑）；引用核验通过率分母为“带引用声明数”，表中已并列展示无引用率。`V4.1` 在严格关键词+数值评测器下命中 `26/28`（`92.9%`），未命中的 `L2-23` / `L3-06` **全部财务金额与税额计算均 100% 准确**，仅缺合同编号字面回显，详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)。`v1.4.0` 在源码级红队审计后进一步收紧了引用核验与 SQL 护栏，当前门禁口径较 `v1.1` 更为严格。
->
-> **V4.1 快慢双路分路径耗时、成本与规则快筛边界（决策耗时 `< 20 μs`，零额外 LLM 调用）**：
-> - **规则快筛定位与双口径实测**（详见 [v1.2-router-ood-report.md](docs/reports/v1.2-router-ood-report.md)）：`intent_router.py`（`rule-v2`）客观定位为**面向已知高频财务/合同句式的零延迟规则快筛**：
->   - **100 题库内分层基准集**：`rule-v1` `100.0%`（`100/100`） → `rule-v2` **`100.0%`（`100/100`）**；
->   - **30 题自然口语化对抗集**（同轮迭代用于暴露短板并校准）：`rule-v1` 基线仅 **`40.0%`** → `rule-v2` 校准后升至 **`93.3%`（`28/30`）**（Slow 精确率 **`100.0%`（`13/13`）**、Slow 召回率 **`86.7%`（`13/15`）**）；对未见新型口语改写与纯语用隐喻仍有漏判上限，生产级演进需按 `borderline=True` 灰区标记接入轻量分类器兜底；
-> - **Fast Path（V3 RAG，占 80% 流量：L1 / L2 / L4 / L5）**：P50 **`7.4 s`** / P95 **`11.2 s`**，平均 Token **`1,768`**；其中 **L4 库外拒答** P50 **`4.0 s`**、**`0` Token**（`100%` 零 LLM 短路）；
-> - **Slow Path（Agent，占 20% 流量：L3 跨源台账/统计/计算）**：P50 **`15.5 s`** / P95 **`30.6 s`**，平均 Token `12,742`，L3 跨源命中率保持 **`87.5%`**；
-> - **整体对比纯 Agent（V4）**：引用核验通过率 **`60.0% → 86.1%`（`+26.1 pp`）**（V3 同步 **`69.2% → 89.7%`**）、L4 零 LLM 短路与 L4+L5 拒答双 **`100.0%`**、整体平均 Token **`-54.9%`**（`8,781 → 3,963`）、整体 P95 延迟 **`-27.9%`**（`26,018 ms → 18,764 ms`）。
+#### （2）40 题同版本 `V1–V4.1` 对齐消融（L1=10 / L2=10 / L3=8 / L4=6 / L5=6）
+
+| 消融版本（全部 `v1.5` 同版本实测） | L1 事实 | L2 表格 | L3 跨源 | L1–L3 总命中率 | 库内误拒率 | L4+L5 拒答率 | L4 零 LLM 短路 | 严格引用核验率 | 无引用率 | P50 / P95 延迟 | 平均 Token |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **V1: Dense-Only Baseline** | 90.0% | 90.0% | 50.0% | **78.6%** | 7.1% | **100.0%** | 0.0% | 0.0% *(关闭)* | 100.0% | `3,832 / 5,730 ms` | `1,950` |
+| **V2: Hybrid RRF (+BM25)** | **100.0%** | 90.0% | 62.5% | **85.7%** | 10.7% | **100.0%** | 0.0% | `78.0%` | `16.0%` | `4,746 / 8,046 ms` | `2,044` |
+| **V3: Full M2 RAG** | **100.0%** | **100.0%** | 37.5% | **82.1%** | 3.6% | **100.0%** | **100.0%** | `69.0%` | `18.5%` | `6,380 / 9,507 ms` | `1,889` |
+| **V4: Pure Agent** | 90.0% | **100.0%** | **87.5%** | **92.9%** | **0.0%** | `91.7%` | 0.0% | `80.7%` | `17.2%` | `10,706 / 27,991 ms` | `10,422` |
+| **V4.1: Auto Fast/Slow Router** *(v1.5 默认)* | **100.0%** | **100.0%** | **87.5%** | **`96.4%`** | **0.0%** | `91.7%` | **`100.0%`** | **`79.0%`** | **`13.8%`** | **`7,212 / 16,680 ms`** | **`4,817`** |
+
+> *口径与护栏收紧说明*：
+> - **`v_approved_*` 防错账实效**：100 题 `V4.1` 中 Agent 主动查询已核准视图 `14` 次（`0` 次 `MIXED_SCOPE_AGGREGATION`）；`L3-06` 与 `L3-15` 因自动排除 `PENDING_REVIEW` 脏合同 `HT-2026-0309` 而输出干净已核准汇总（未修改旧评测集真值，按旧真值计为未命中，如实保留 `94.3%`）。
+> - **严格反幻觉口径**：`v1.4`/`v1.5` 取消 `1900–2099` 年份跳过、补齐一位数校验并禁止带 `semantic_warnings` 的 SQL 进入豁免池后，100 题 `V4.1` 仍守住 **`85.1%`**（`80/94`）引用核验率与 **`11.3%`** 低无引用率；`L5-13` 因 `conservative_slow` 灰区保守升级至 Agent 出现 1 例超纲外推（`CitationVerifier` 已拦截其 `0/2` 无依据引用），详见 [m4-ablation-eval-report.md](docs/reports/m4-ablation-eval-report.md)。
+> - **36 题只读盲测口语集对照**（详见 [v1.5-router-blind-eval-report.md](docs/reports/v1.5-router-blind-eval-report.md)，写完即锁定、严禁回头改正则）：`fast` 基线准确率 **`72.2%`**（Slow Recall `50.0%`）→ 开启 `router_borderline_policy="conservative_slow"` 升至 **`80.6%`**（Slow Recall **`66.7%`**, **`+16.7 pp`**，灰区升级 `3/3` 零新增误杀，决策耗时 **`7.44 μs`**），诚实量化了纯规则路由对未见口语隐喻的真实上限与灰区保守策略收益。
+> - **真实扫描件多模态 OCR 端到端闭环**（详见 [v1.5-scanned-ocr-e2e-report.md](docs/reports/v1.5-scanned-ocr-e2e-report.md)）：`make_scanned_pdf.py --level medium --seed 42` 构造混合签章合同 + 全扫描财报在独立隔离库跑真实 Gemini 多模态 OCR（3 扫描页加权 CER **`6.68%`**、均值 `9,070 ms / 1,819 tokens`），两文档自然触发 `TIER1/2/3`（含 33 条 `TIER3_OCR_OR_CONSISTENCY`）`100%` 阻断错数漏入台账，人工复核热同步后关键字段召回从 `56.3% → 100.0%`（`42/42` `vector_synced=True`），端到端问答引用核验率 **`100.0% (9/9)`**。
+> - **V4.1 对比纯 Agent（V4，40 题同版本）**：平均 Token **`-53.8%`**（`10,422 → 4,817`）、P95 延迟 **`-40.4%`**（`27,991 ms → 16,680 ms`）、L4 零 LLM 短路 **`100.0%`**（100 题 `15/15` 全 `0` Token，Fast Path P95 **`10.8 s`**）。
 
 ### 3.6 安全护栏与自动化测试门禁
 
-- **对抗 SQL 注入与绕过拦截率**：**`100%`**（含基础 `39/39` + `v1.4` 红队 `26/26`：非递归 CTE 同名遮蔽、`WITH RECURSIVE`、`CROSS JOIN`/笛卡尔积、`table_to_xml*`/`database_to_xml`/`pg_ls_*`/`pg_sleep_for`/`repeat`/`regexp_matches`/`version`/`current_user`、内层 `UNION`/子查询 `LIMIT` 钳位，以及真实 PG16 `READ ONLY` + `SET LOCAL ROLE doc_intel_sql_ro` 最小权限角色实测）；
+- **SQL 语法安全 + 语义防错账双重护栏**：AST 注入拦截率 **`100%`**（基础 `39/39` + `v1.4` 红队 `26/26` + 视图写攻击拦截），并新增 `005` 已核准只读视图（`v_approved_contracts` / `v_approved_financial_metrics` 含 `reporting_scope`）、确定性后置语义校验（`UNAPPROVED_ROWS_MAY_BE_INCLUDED` / `MIXED_SCOPE_AGGREGATION`）与禁止带告警 SQL 进入引用核验豁免池；
 - **对抗计算表达式与上传防线拦截率**：**`100%`**（含基础 `30/30` + `v1.4` 红队 `((((10**-100)**100)**99))` 幂指数膨胀 DoS、`1e309` Infinity、`10**28` 格式化修复，及流式超限 `413` 与 `.docx`/`.xlsx` ZIP 炸弹体积/压缩比拦截）；
 - **前端安全与托管测试**：`0` 外部链接、`0` `eval`/`innerHTML` 漏洞、`5/5` 静态目录穿越拦截、真实浏览器 `1440×900` 与 `1280×800` 零控制台错误；
-- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`428 passed, 0 failed, 0 warnings`**（含 `v1.4` 源码级红队回归、`v1.3` CoW BM25/崩溃自愈/自适应召回、`v1.2` 财务主表精度裁决与 30 题口语对抗集、B1–B3 全套正负面与真实 PG16+Chroma 集成测试）。
+- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`470 passed, 0 failed, 0 warnings`**（原有 428 项零改动全绿 + `v1.5` 新增 42 项 SQL 语义防错账、大文档分布感知门控/路由策略与退化扫描件 OCR 闭环测试）。
 
 ---
 
@@ -236,6 +241,8 @@ doc-intel-workbench/
 - v1.1 真实公开三类文档端到端实测报告：[docs/reports/v1.1-real-corpus-e2e.md](docs/reports/v1.1-real-corpus-e2e.md)
 - v1.2 141 页完整年报端到端压测报告：[docs/reports/v1.2-full-141p-e2e-stress-report.md](docs/reports/v1.2-full-141p-e2e-stress-report.md)
 - v1.2 路由器 30 题口语化 OOD 对抗评测报告：[docs/reports/v1.2-router-ood-report.md](docs/reports/v1.2-router-ood-report.md)
+- v1.5 36 题只读盲测口语集路由策略对照报告：[docs/reports/v1.5-router-blind-eval-report.md](docs/reports/v1.5-router-blind-eval-report.md)
+- v1.5 真实扫描件多模态 OCR 端到端闭环实测报告：[docs/reports/v1.5-scanned-ocr-e2e-report.md](docs/reports/v1.5-scanned-ocr-e2e-report.md)
 
 ---
 
@@ -249,6 +256,9 @@ doc-intel-workbench/
 | **2. 后台解析与建索引队列** | FastAPI 进程内 `asyncio` 后台任务（`Semaphore` 限并发）+ **v1.3 原子回滚与启动崩溃自愈**（自动识别卡死在 `PARSING`/`EXTRACTING`/`INDEXING` 文档转 `FAILED` 并清除 Chroma 幽灵向量，支持 `/retry` 恢复） | 零中间件依赖，单容器即可完成上传、解析、抽取与分批建索引，并守住重启后的三方存储强一致底线 | 当前重启自愈需人工或客户端触发 `/retry` 重跑而非断点续传；生产高吞吐场景可平滑替换为 **Redis + ARQ / Celery** 持久化任务队列，支持自动退避重试与独立 Worker 弹性扩缩 |
 | **3. 租户隔离与鉴权** | 单租户无鉴权（仅提供公网演示防刷 `DEMO_MODE` 单 IP 限流与 `DELETE` 403 保护） | 降低本地联调与作品演示门槛，专注文档解析、HITL 与跨源问答核心链路 | 接入 **JWT / OIDC + RBAC** 权限体系，为 PostgreSQL 全表（含 `query_traces`、`review_queue`）与向量元数据注入强制 `tenant_id` 隔离及 Row-Level Security |
 | **4. 结构化台账 Schema** | 固定**合同台账 + 财务指标台账**双表 Schema + 声明式 YAML 清洗规则 | 强类型 `CHECK` / `UNIQUE` 约束确保 SQL 聚合稳定性与 100% 脏数据拦截，避免宽 JSONB 查询失控 | 演进为**可配置动态 Schema 注册表**（按文档类别管理字段元数据、YAML 清洗规则与动态生成受控只读 SQL 视图白名单） |
-| **5. `tool_derived_numbers` 引用豁免边界** | 豁免当次 `safe_calc` / `sql_results` 真实返回值在带 `[C#]` 句中的误杀，同时严格拦截未经过工具的模型口算与数字篡改 | 解决跨源计算句被纯文档核验器大面积误杀的痛点（引用通过率 `60.0% → 86.1%`），并守住反幻觉底线 | 核验器保障“工具输出不被篡改”，但 **SQL 自身业务口径是否正确**（如漏加过滤条件）仍依赖只读护栏 + `sql_results` 透明展示供人工复核；后续可叠加语义口径断言与 SQL 模板校验 |
+| **5. `tool_derived_numbers` 与 SQL 语义防错账边界** | **v1.5 已落地语义防错账第一层闭环**：新增 `v_approved_contracts` / `v_approved_financial_metrics`（含 `reporting_scope` 派生口径）只读视图、`UNAPPROVED_ROWS_MAY_BE_INCLUDED` / `MIXED_SCOPE_AGGREGATION` 确定性 AST 告警，并**禁止带告警 SQL 进入引用核验豁免池** | 在零 LLM 开销下消除未复核脏合同混入统计与合并/母公司/分部跨口径错加，同时保持 `tool_derived_numbers` 仅对干净台账与 `safe_calc` 数值豁免 | 若业务进一步扩展到多币种汇率换算或复杂自定义口径（如非标调整后 EBITDA），仍需依赖业务方提供的语义层/指标字典（Semantic Layer / Metric Registry）与人工复核 `sql_results` |
 
-> 补充说明：对于大规模单主体长文档库（如 943 切片完整年报），[v1.2 141 页压测报告](docs/reports/v1.2-full-141p-e2e-stress-report.md) 实测表明，同主体企业语境库外题的 `qwen3-rerank` Top-1 会上漂至 `0.570–0.672`（由 Layer 2 `100%` 兜底拒答），部署大型单主体知识库时可将 `RAG_MIN_RERANK_SCORE` 调高至 `0.70–0.75`；对于 `intent_router.py` 规则快筛在未见口语改写上的漏判上限，后续生产级演进可基于已落盘的 `borderline=True` 灰区标记接入轻量分类器兜底。
+> 补充说明：
+> - **大文档同主体 Rerank 漂移（v1.5 在线门控已接入）**：针对 943 切片压测暴露的同主体库外题 Top-1 上漂至 `0.570–0.672` 现象，`v1.5` 已在 [hybrid_retriever.py](app/services/retrieval/hybrid_retriever.py) 落地大文档分布感知 Layer 1 门控（`bm25_chunks > 200` 且 `top1 ∈ [0.55, 0.72)` 时检验 `margin = top1 - median(top2..top5) < 0.08` 即短路拒答并记录 `FLAT_SCORE_DISTRIBUTION_LARGE_CORPUS`）；部署极端大型单主体库时仍可按需上调 `RAG_MIN_RERANK_SCORE`。
+> - **零 LLM 规则路由上限（v1.5 盲测已量化）**：36 题只读盲测集实测显示，`router_borderline_policy="conservative_slow"` 已将零 LLM 规则路由的盲测准确率从 `72.2%` 提升至 `80.6%`（Slow Recall `50.0% → 66.7%`，灰区升级零误杀），但纯正则对一字之差口语隐喻仍有 6 例漏判上限，且偶发将少量灰区陷阱题（如 `L5-13`）推入慢路径；生产级若需 `> 90%` 未见口语召回，需将灰区或全量路由升级为轻量语义分类器。
+> - **中度退化扫描件 OCR 边界（v1.5 真实 OCR 实测暴露）**：真实 Gemini 多模态 OCR 在密集多列财报中度退化页上会出现 LaTeX `\$...\$` 包裹、全角逗号与末位数字漂移（均被三层门控 `100%` 拦入复核队列避免错账），后续可在 OCR Prompt 与清洗层进一步降低人工复核工作量。

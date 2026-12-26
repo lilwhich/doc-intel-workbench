@@ -1,0 +1,259 @@
+{
+  "version": "1.0",
+  "locked": true,
+  "description": "v1.5 36 题只读盲测口语化路由评测集（18 Slow / 18 Fast）。写完即只读锁定，严禁看错题回头修改 intent_router.py 正则，用于客观对比 router_borderline_policy='fast' vs 'conservative_slow'。",
+  "questions": [
+    {
+      "id": "BLIND-S01",
+      "expected_path": "slow",
+      "category": "colloquial_threshold_count",
+      "question": "超五十万的合作项目目前一共有几单？",
+      "rationale": "口语化金额阈值过滤与计数"
+    },
+    {
+      "id": "BLIND-S02",
+      "expected_path": "slow",
+      "category": "colloquial_threshold_filter",
+      "question": "金额在两百万以上的采购单子能帮我筛出来吗？",
+      "rationale": "口语化中文数字金额阈值筛选台账记录"
+    },
+    {
+      "id": "BLIND-S03",
+      "expected_path": "slow",
+      "category": "colloquial_pending_review",
+      "question": "帮我摸一下底，手头还有哪些合作协议卡在待复核没放行？",
+      "rationale": "口语化查询待复核状态合同清单"
+    },
+    {
+      "id": "BLIND-S04",
+      "expected_path": "slow",
+      "category": "colloquial_approved_sum",
+      "question": "已经走完人工确认放行的项目总金额加一块是多少？",
+      "rationale": "口语化按复核状态过滤并求和"
+    },
+    {
+      "id": "BLIND-S05",
+      "expected_path": "slow",
+      "category": "colloquial_unapproved_metaphor",
+      "question": "有哪些供应商签的单子到现在还没走完内部复查环节？",
+      "rationale": "隐喻式口语查询未完成复核的供应商合同"
+    },
+    {
+      "id": "BLIND-S06",
+      "expected_path": "slow",
+      "category": "colloquial_segment_diff",
+      "question": "食品板块和电商板块的营收差距到底有多大？",
+      "rationale": "跨分部营收差额隐式比较与计算"
+    },
+    {
+      "id": "BLIND-S07",
+      "expected_path": "slow",
+      "category": "colloquial_ranking",
+      "question": "把手里签好的几个合同按金额从高往低排一下",
+      "rationale": "口语化合同金额降序排序"
+    },
+    {
+      "id": "BLIND-S08",
+      "expected_path": "slow",
+      "category": "colloquial_yoy_change",
+      "question": "去年和前年相比，公司净利润是涨了还是跌了，变化幅度大概多少？",
+      "rationale": "跨期涨跌对比与同比变动率计算"
+    },
+    {
+      "id": "BLIND-S09",
+      "expected_path": "slow",
+      "category": "colloquial_extremum_diff",
+      "question": "几家合作方里哪笔单子最贵，跟最便宜的那笔差了多少钱？",
+      "rationale": "多合同极值筛选与差额计算"
+    },
+    {
+      "id": "BLIND-S10",
+      "expected_path": "slow",
+      "category": "colloquial_revenue_share",
+      "question": "电商收入在全部营业收入里大概占几成？",
+      "rationale": "口语化分部营收占比计算"
+    },
+    {
+      "id": "BLIND-S11",
+      "expected_path": "slow",
+      "category": "colloquial_average_price",
+      "question": "我们签的这几份合同平均每单花多少钱？",
+      "rationale": "口语化多合同均值计算"
+    },
+    {
+      "id": "BLIND-S12",
+      "expected_path": "slow",
+      "category": "colloquial_tax_estimate",
+      "question": "按合同里约定的税率算，仓储自动化那笔单子的税额大概是多少？",
+      "rationale": "跨字段读取金额与税率并计算税额"
+    },
+    {
+      "id": "BLIND-S13",
+      "expected_path": "slow",
+      "category": "colloquial_travel_scenario",
+      "question": "如果四名同事去深圳出差住五晚，按公司标准住宿费最高能报销总计多少钱？",
+      "rationale": "中文数字多人多晚差旅费试算"
+    },
+    {
+      "id": "BLIND-S14",
+      "expected_path": "slow",
+      "category": "colloquial_financial_ratio",
+      "question": "拿流动资产除以流动负债，看看公司的流动比率大概是多少？",
+      "rationale": "口语化财务比率除法计算"
+    },
+    {
+      "id": "BLIND-S15",
+      "expected_path": "slow",
+      "category": "colloquial_cross_source_approval",
+      "question": "按公司审批流程，品牌营销那份合同要不要分管副总裁签字？",
+      "rationale": "查具体合同金额并对照审批制度判断审批人"
+    },
+    {
+      "id": "BLIND-S16",
+      "expected_path": "slow",
+      "category": "colloquial_cross_source_threshold",
+      "question": "对照咱们的审批管理办法，看看哪几份合同达到了总裁终审的门槛？",
+      "rationale": "跨源查合同台账并对照制度终审门槛筛选"
+    },
+    {
+      "id": "BLIND-S17",
+      "expected_path": "slow",
+      "category": "colloquial_group_by_tax",
+      "question": "把已过审的合同按税率归类，分别统计一下各自有多少份、总价多少？",
+      "rationale": "分组聚合统计合同数量与总金额"
+    },
+    {
+      "id": "BLIND-S18",
+      "expected_path": "slow",
+      "category": "colloquial_doc_inventory",
+      "question": "目前库里各类别文档分别入库了多少份，有没有解析失败的？",
+      "rationale": "按类别与状态统计 documents 表记录"
+    },
+    {
+      "id": "BLIND-F01",
+      "expected_path": "fast",
+      "category": "clause_quote_threshold",
+      "question": "审批管理办法里关于超过 50 万元的条款原文是怎么表述的？",
+      "rationale": "含超过50万元干扰词，但明确查询条款原文"
+    },
+    {
+      "id": "BLIND-F02",
+      "expected_path": "fast",
+      "category": "clause_location_calc_word",
+      "question": "合同中违约金的具体计算方式写在文档第几条？",
+      "rationale": "含计算干扰词，仅查询条款位置"
+    },
+    {
+      "id": "BLIND-F03",
+      "expected_path": "fast",
+      "category": "policy_quote_review_trigger",
+      "question": "制度原文是怎么规定什么情况下合同会进入人工复核队列的？",
+      "rationale": "含人工复核干扰词，实为制度原文查询"
+    },
+    {
+      "id": "BLIND-F04",
+      "expected_path": "fast",
+      "category": "policy_quote_approval_principle",
+      "question": "公司规章里对于各级审批权限的划分原则是如何规定的？",
+      "rationale": "含审批权限干扰词，问制度划分原则原文"
+    },
+    {
+      "id": "BLIND-F05",
+      "expected_path": "fast",
+      "category": "policy_quote_city_tier",
+      "question": "差旅制度原文里对一线城市和非一线城市的划分是怎么写的？",
+      "rationale": "单文档差旅制度原文查证"
+    },
+    {
+      "id": "BLIND-F06",
+      "expected_path": "fast",
+      "category": "single_table_sum_line_item",
+      "question": "合并资产负债表里流动资产合计的期末余额写的是多少元？",
+      "rationale": "含合计词面，实为单表已有科目直查"
+    },
+    {
+      "id": "BLIND-F07",
+      "expected_path": "fast",
+      "category": "single_table_parent_revenue",
+      "question": "母公司利润表里营业收入这一行的本期发生额是多少？",
+      "rationale": "单表单元格直接查值"
+    },
+    {
+      "id": "BLIND-F08",
+      "expected_path": "fast",
+      "category": "single_doc_reported_ratio",
+      "question": "年报原文中直接写明的加权平均净资产收益率是多少？",
+      "rationale": "原文直接披露的比率指标直查"
+    },
+    {
+      "id": "BLIND-F09",
+      "expected_path": "fast",
+      "category": "single_contract_confidentiality",
+      "question": "云数据平台升级合同里的保密义务期限约定为几年？",
+      "rationale": "单份合同条款基础事实查询"
+    },
+    {
+      "id": "BLIND-F10",
+      "expected_path": "fast",
+      "category": "single_contract_party",
+      "question": "智能仓储自动化产线采购合同的乙方公司全称叫什么？",
+      "rationale": "单份合同基础实体查证"
+    },
+    {
+      "id": "BLIND-F11",
+      "expected_path": "fast",
+      "category": "single_report_auditor",
+      "question": "年度审计报告的审计机构和签字注册会计师分别是谁？",
+      "rationale": "单文档审计报告基础事实查证"
+    },
+    {
+      "id": "BLIND-F12",
+      "expected_path": "fast",
+      "category": "single_policy_meal_allowance",
+      "question": "一般员工去广州出差，差旅办法规定的每日伙食补助标准是多少元？",
+      "rationale": "单文档单日标准直查，无多日汇总计算"
+    },
+    {
+      "id": "BLIND-F13",
+      "expected_path": "fast",
+      "category": "single_contract_warranty_clause",
+      "question": "采购合同里关于质保金比例和释放时间的原文是怎么约定的？",
+      "rationale": "单合同质保条款原文查证"
+    },
+    {
+      "id": "BLIND-F14",
+      "expected_path": "fast",
+      "category": "single_table_net_profit",
+      "question": "2024年年报合并利润表里归属于上市公司股东的净利润是多少元？",
+      "rationale": "单表财务指标直查"
+    },
+    {
+      "id": "BLIND-F15",
+      "expected_path": "fast",
+      "category": "offdomain_mortgage_math",
+      "question": "房贷等额本息和等额本金的月供利息怎么算才划算？",
+      "rationale": "库外生活理财常识题（含怎么算干扰），应走快路径享 Layer 1 短路"
+    },
+    {
+      "id": "BLIND-F16",
+      "expected_path": "fast",
+      "category": "offdomain_global_ranking",
+      "question": "2024年全球市值排名前三的科技公司分别是哪几家？",
+      "rationale": "库外百科常识题（含排名/哪几家干扰），应走快路径享 Layer 1 短路"
+    },
+    {
+      "id": "BLIND-F17",
+      "expected_path": "fast",
+      "category": "trap_overseas_relocation",
+      "question": "公司差旅办法里有没有规定派驻海外超过30天的安家补贴标准？",
+      "rationale": "库内高相似陷阱题（含超过30天干扰），应走快路径拒答"
+    },
+    {
+      "id": "BLIND-F18",
+      "expected_path": "fast",
+      "category": "trap_undisclosed_province",
+      "question": "黑芝麻年报有没有披露华南大区单个省份的季度销售总额？",
+      "rationale": "库内未披露维度陷阱题（含总额干扰），应走快路径拒答"
+    }
+  ]
+}

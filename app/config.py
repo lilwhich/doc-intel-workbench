@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -117,9 +118,13 @@ class Settings(BaseSettings):
     rag_adaptive_pool_threshold: int = Field(default=200, ge=1)
     rag_adaptive_expanded_top_k: int = Field(default=8, ge=1, le=20)
     rag_min_rerank_score: float = Field(default=0.55, ge=0.0, le=1.0)
+    rag_flat_gate_corpus_threshold: int = Field(default=200, ge=1)
+    rag_flat_gate_upper_score: float = Field(default=0.72, ge=0.0, le=1.0)
+    rag_flat_gate_min_margin: float = Field(default=0.08, ge=0.0, le=1.0)
     rag_min_citation_fuzzy: float = Field(default=0.55, ge=0.0, le=1.0)
     rag_answer_prompt_file: str = "rag_answer_v1.txt"
     rag_auto_index_on_extract: bool = True
+    router_borderline_policy: Literal["conservative_slow", "fast"] = "conservative_slow"
 
     # v1.1 公网演示防刷护栏（默认关闭，开启后启用单 IP 内存滑动窗口限流与删除保护）
     demo_mode: bool = False

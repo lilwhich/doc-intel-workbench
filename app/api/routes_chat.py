@@ -26,7 +26,10 @@ async def chat_sync(
     request: Request,
 ) -> ChatResponse:
     return await dispatch_answer(
-        payload, rag=_get_rag_service(request), agent=_get_agent_runner(request)
+        payload,
+        rag=_get_rag_service(request),
+        agent=_get_agent_runner(request),
+        settings=getattr(request.app.state, "settings", None),
     )
 
 
@@ -36,7 +39,10 @@ async def chat_stream(
     request: Request,
 ) -> StreamingResponse:
     stream = dispatch_stream(
-        payload, rag=_get_rag_service(request), agent=_get_agent_runner(request)
+        payload,
+        rag=_get_rag_service(request),
+        agent=_get_agent_runner(request),
+        settings=getattr(request.app.state, "settings", None),
     )
     return StreamingResponse(
         stream,

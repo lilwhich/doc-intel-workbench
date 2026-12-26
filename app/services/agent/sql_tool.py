@@ -6,7 +6,7 @@ import time
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 import sqlglot
 from pydantic import BaseModel, Field
@@ -18,13 +18,22 @@ from sqlglot.errors import ParseError
 
 logger = logging.getLogger(__name__)
 
-# 严格白名单：仅允许访问 3 张业务表（严禁系统表与内部审计/复核表）
+# 严格白名单：仅允许访问 3 张业务表与 2 张已核准只读视图（严禁系统表与内部审计/复核表）
 ALLOWED_SQL_TABLES: frozenset[str] = frozenset(
     {
+        "v_approved_contracts",
+        "v_approved_financial_metrics",
         "contract_ledger",
         "financial_metrics_ledger",
         "documents",
     }
+)
+
+_RAW_LEDGER_TABLES: frozenset[str] = frozenset(
+    {"contract_ledger", "financial_metrics_ledger"}
+)
+_FINANCIAL_METRIC_TABLES: frozenset[str] = frozenset(
+    {"financial_metrics_ledger", "v_approved_financial_metrics"}
 )
 
 ALLOWED_SCHEMAS: frozenset[str] = frozenset({"", "public"})
@@ -196,6 +205,20 @@ _FORBIDDEN_SCHEMA_PREFIXES: frozenset[str] = frozenset(
 )
 
 
+SemanticWarningCode = Literal[
+    "UNAPPROVED_ROWS_MAY_BE_INCLUDED",
+    "MIXED_SCOPE_AGGREGATION",
+]
+
+
+class SQLSemanticWarning(BaseModel):
+    code: SemanticWarningCode
+    severity: Literal["warning"] = "warning"
+    message: str
+    tables: list[str] = Field(default_factory=list)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
 class SQLGuardResult(BaseModel):
     allowed: bool
     rewritten_sql: str | None = None
@@ -215,6 +238,7 @@ class SQLAttemptRecord(BaseModel):
     error: str | None = None
     row_count: int = 0
     latency_ms: int = 0
+    semantic_warnings: list[SQLSemanticWarning] = Field(default_factory=list)
 
 
 class SQLQuerySnapshot(BaseModel):
@@ -224,6 +248,7 @@ class SQLQuerySnapshot(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
     row_count: int = 0
     truncated: bool = False
+    semantic_warnings: list[SQLSemanticWarning] = Field(default_factory=list)
 
 
 class SQLToolExecutionResult(BaseModel):
@@ -237,6 +262,8 @@ class SQLToolExecutionResult(BaseModel):
     latency_ms: int = 0
     error: str | None = None
     error_code: str | None = None
+    semantic_warnings: list[SQLSemanticWarning] = Field(default_factory=list)
+    semantic_warning_notice: str | None = None
 
 
 def _extract_positive_int_limit(limit_node: exp.Limit) -> int | None:
@@ -433,7 +460,8 @@ def _validate_ast_scoped(
                 error_code="SCHEMA_QUALIFIED_FUNCTION_NOT_ALLOWED",
             )
 
-    # 严格只读分析函数白名单校验
+    # 严格只读分析函数白名单校验（排除 SQL 逻辑连接符 AND/OR/XOR 与 EXISTS 谓词，
+    # 它们在 sqlglot 中继承自 exp.Func，但保留 RegexpLike 等正则节点拦截防 ReDoS）
     if isinstance(node, exp.Anonymous):
         anon_name = (node.name or "").strip().lower()
         if anon_name not in ALLOWED_ANONYMOUS_SQL_FUNCTIONS:
@@ -442,7 +470,7 @@ def _validate_ast_scoped(
                 reason=f"安全拦截：函数 {anon_name or 'unknown'} 不在只读分析函数白名单内",
                 error_code="FORBIDDEN_SQL_FUNCTION",
             )
-    elif isinstance(node, exp.Func):
+    elif isinstance(node, exp.Func) and not isinstance(node, (exp.Connector, exp.Exists)):
         func_name = (node.sql_name() or "").strip().lower()
         if func_name not in ALLOWED_SQL_FUNCTIONS:
             bad_name = func_name or type(node).__name__
@@ -585,6 +613,214 @@ def validate_and_rewrite_readonly_sql(
     )
 
 
+def _iter_filter_expressions(stmt: exp.Expression) -> list[exp.Expression]:
+    """收集查询 AST 中全部 WHERE / HAVING / JOIN ON 过滤表达式。"""
+    exprs: list[exp.Expression] = []
+    for node in stmt.walk():
+        if isinstance(node, (exp.Where, exp.Having)) and node.this is not None:
+            exprs.append(node.this)
+        elif isinstance(node, exp.Join) and node.args.get("on") is not None:
+            exprs.append(node.args["on"])
+    return exprs
+
+
+def _is_column_named(node: exp.Expression | None, col_name: str) -> bool:
+    if isinstance(node, exp.Column):
+        return (node.name or "").strip().lower() == col_name
+    return False
+
+
+def _has_group_by_column(stmt: exp.Expression, col_name: str) -> bool:
+    for group_node in stmt.find_all(exp.Group):
+        for col in group_node.find_all(exp.Column):
+            if (col.name or "").strip().lower() == col_name:
+                return True
+    return False
+
+
+def _extract_filter_predicates_for_column(
+    filter_exprs: list[exp.Expression],
+    col_name: str,
+) -> tuple[bool, bool, set[str]]:
+    """
+    检查指定列在过滤子句中的约束形态，返回：
+    (has_effective_filter, has_single_value_filter, in_literal_values)
+    - 忽略无实际业务过滤效力的 IS NOT NULL；
+    - 识别 = / != / <> / LIKE / ILIKE / IN (...) 约束；
+    - 收集 IN 列表中去重后的字符串字面量，用于检测跨口径混合 IN。
+    """
+    has_effective = False
+    has_single_value = False
+    in_values: set[str] = set()
+
+    for root in filter_exprs:
+        for node in root.walk():
+            if isinstance(node, exp.EQ):
+                if _is_column_named(node.this, col_name) or _is_column_named(
+                    node.expression, col_name
+                ):
+                    has_effective = True
+                    has_single_value = True
+            elif isinstance(node, exp.NEQ):
+                if _is_column_named(node.this, col_name) or _is_column_named(
+                    node.expression, col_name
+                ):
+                    has_effective = True
+            elif isinstance(node, (exp.Like, exp.ILike)):
+                if _is_column_named(node.this, col_name):
+                    has_effective = True
+            elif isinstance(node, exp.In) and _is_column_named(node.this, col_name):
+                has_effective = True
+                lits: set[str] = set()
+                for item in node.expressions or []:
+                    if isinstance(item, exp.Literal):
+                        lits.add(str(item.this).strip().lower())
+                in_values.update(lits)
+                if len(lits) == 1:
+                    has_single_value = True
+
+    return has_effective, has_single_value, in_values
+
+
+def analyze_sql_semantics(
+    sql: str,
+    *,
+    referenced_tables: list[str] | None = None,
+) -> list[SQLSemanticWarning]:
+    """
+    确定性 SQL 后置语义防错账校验（纯 sqlglot AST，零 LLM）：
+    1. UNAPPROVED_ROWS_MAY_BE_INCLUDED：
+       直接查询原始基表 contract_ledger / financial_metrics_ledger 且未在 WHERE/HAVING/ON
+       有效过滤 review_status，也未按 review_status 分组，可能混入 PENDING_REVIEW 未复核数据；
+    2. MIXED_SCOPE_AGGREGATION：
+       对 financial_metrics_ledger / v_approved_financial_metrics 执行聚合（SUM/AVG/COUNT 等），
+       但未按 reporting_scope 过滤单一口径或分组（或 IN 显式混合多个 reporting_scope），
+       且未同时精确限定单主体 entity_name 与单指标 metric_name，存在合并/母公司/分部跨口径错加风险。
+    """
+    if not sql or not sql.strip():
+        return []
+    try:
+        parsed = [st for st in sqlglot.parse(sql, read="postgres") if st is not None]
+    except ParseError:
+        return []
+    if len(parsed) != 1:
+        return []
+
+    stmt = parsed[0]
+    if referenced_tables is None:
+        tables = sorted(
+            {
+                (tbl.name or "").strip().lower()
+                for tbl in stmt.find_all(exp.Table)
+                if not isinstance(tbl.this, (exp.Anonymous, exp.Func)) and tbl.name
+            }
+        )
+    else:
+        tables = [t.strip().lower() for t in referenced_tables]
+
+    table_set = set(tables)
+    filter_exprs = _iter_filter_expressions(stmt)
+    warnings: list[SQLSemanticWarning] = []
+
+    # 1. 未复核记录混入风险校验
+    raw_ledger_hits = sorted(table_set.intersection(_RAW_LEDGER_TABLES))
+    if raw_ledger_hits:
+        has_review_filter, _, _ = _extract_filter_predicates_for_column(
+            filter_exprs, "review_status"
+        )
+        has_review_group = _has_group_by_column(stmt, "review_status")
+        if not has_review_filter and not has_review_group:
+            warnings.append(
+                SQLSemanticWarning(
+                    code="UNAPPROVED_ROWS_MAY_BE_INCLUDED",
+                    message=(
+                        f"查询直接访问原始基表（{', '.join(raw_ledger_hits)}）且未过滤或分组 "
+                        "review_status，结果可能包含 PENDING_REVIEW 未复核记录。"
+                        "统计汇总请改用已核准视图 v_approved_contracts / "
+                        "v_approved_financial_metrics，"
+                        "或在 WHERE 中显式限定 review_status。"
+                    ),
+                    tables=raw_ledger_hits,
+                    details={"missing_filter": "review_status"},
+                )
+            )
+
+    # 2. 财务指标跨口径聚合风险校验
+    fin_hits = sorted(table_set.intersection(_FINANCIAL_METRIC_TABLES))
+    if fin_hits and any(isinstance(n, exp.AggFunc) for n in stmt.find_all(exp.AggFunc)):
+        has_scope_filter, has_single_scope, scope_in_values = (
+            _extract_filter_predicates_for_column(filter_exprs, "reporting_scope")
+        )
+        has_scope_group = _has_group_by_column(stmt, "reporting_scope")
+
+        # 显式使用 reporting_scope IN (...) 混合多个口径且未 GROUP BY reporting_scope
+        multi_scope_in = len(scope_in_values) >= 2 and not has_scope_group
+
+        has_entity_filter, has_single_entity, _ = _extract_filter_predicates_for_column(
+            filter_exprs, "entity_name"
+        )
+        has_metric_filter, has_single_metric, _ = _extract_filter_predicates_for_column(
+            filter_exprs, "metric_name"
+        )
+        has_entity_group = _has_group_by_column(stmt, "entity_name")
+        has_metric_group = _has_group_by_column(stmt, "metric_name")
+
+        # 安全口径条件：
+        # (a) 已按 reporting_scope 单值过滤或 GROUP BY reporting_scope（且无多口径混合 IN）；
+        # (b) 或已精确限定/分组 entity_name + metric_name（避免同一主体下合并行与分部行混加）。
+        scope_safely_constrained = (
+            (has_single_scope or has_scope_group) and not multi_scope_in
+        ) or (
+            (has_single_entity or has_entity_group or has_entity_filter)
+            and (has_single_metric or has_metric_group)
+            and not multi_scope_in
+        )
+
+        if multi_scope_in or not scope_safely_constrained:
+            scopes_csv = ", ".join(sorted(scope_in_values))
+            reason_detail = (
+                f"WHERE 中 reporting_scope IN ({scopes_csv}) 混合多口径且未分组"
+                if multi_scope_in
+                else (
+                    "聚合查询未限定单一 reporting_scope（或按 reporting_scope 分组），"
+                    "存在合并/母公司/分部口径错加风险"
+                )
+            )
+            warnings.append(
+                SQLSemanticWarning(
+                    code="MIXED_SCOPE_AGGREGATION",
+                    message=(
+                        f"财务台账聚合查询存在跨口径错账风险：{reason_detail}。"
+                        "请改查 v_approved_financial_metrics 并在 WHERE 中显式限定 "
+                        "reporting_scope（'consolidated' / 'parent' / 'segment'）"
+                        "或按 reporting_scope 分组。"
+                    ),
+                    tables=fin_hits,
+                    details={
+                        "has_scope_filter": has_scope_filter,
+                        "has_scope_group": has_scope_group,
+                        "scope_in_values": sorted(scope_in_values),
+                    },
+                )
+            )
+
+    return warnings
+
+
+def format_semantic_warning_notice(warnings: list[SQLSemanticWarning]) -> str | None:
+    if not warnings:
+        return None
+    lines = [
+        "【SQL 语义防错账告警】本次查询触发语义风险提示，该批结果不会进入引用核验豁免池："
+    ]
+    for item in warnings:
+        lines.append(f"- [{item.code}] {item.message}")
+    lines.append(
+        "请优先改用 v_approved_contracts / v_approved_financial_metrics 并限定口径后重新查询。"
+    )
+    return "\n".join(lines)
+
+
 def _serialize_db_value(value: Any) -> Any:
     if value is None:
         return None
@@ -701,6 +937,11 @@ class SafeSQLTool:
                 {col: _serialize_db_value(val) for col, val in zip(columns, row, strict=False)}
                 for row in raw_rows
             ]
+            semantic_warnings = analyze_sql_semantics(
+                rewritten,
+                referenced_tables=guard.referenced_tables,
+            )
+            warning_notice = format_semantic_warning_notice(semantic_warnings)
             elapsed = max(0, int((time.perf_counter() - start_ts) * 1000))
             return SQLToolExecutionResult(
                 ok=True,
@@ -711,6 +952,8 @@ class SafeSQLTool:
                 rows=serialized_rows,
                 row_count=len(serialized_rows),
                 latency_ms=elapsed,
+                semantic_warnings=semantic_warnings,
+                semantic_warning_notice=warning_notice,
             )
         except (DBAPIError, SQLAlchemyError) as exc:
             elapsed = max(0, int((time.perf_counter() - start_ts) * 1000))

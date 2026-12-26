@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import statistics
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -400,6 +401,7 @@ class HybridRetriever:
             await stage_callback("retrieving")
 
         # 检查当前已索引（status='INDEXED'）的可用切片池；若为空直接 Layer 1 拒答
+        bm25_chunks = await self._index_manager.bm25_index.count()
         indexed_map: dict[uuid.UUID, BM25ChunkRecord] = (
             await self._index_manager.bm25_index.get_records_map(
                 doc_ids=doc_id_set,
@@ -413,6 +415,7 @@ class HybridRetriever:
                 layer1_refused=True,
                 refusal_reason="EMPTY_INDEXED_CORPUS",
                 retrieval_debug={
+                    "bm25_chunks": bm25_chunks,
                     "indexed_pool_size": 0,
                     "base_top_k": base_top_k,
                     "effective_top_k": base_top_k,
@@ -424,7 +427,15 @@ class HybridRetriever:
                     "bm25_hits": 0,
                     "rrf_candidates": 0,
                     "top_rerank_score": None,
+                    "rerank_tail_scores": [],
+                    "rerank_tail_median": None,
+                    "rerank_margin": None,
                     "min_rerank_score": self._settings.rag_min_rerank_score,
+                    "flat_gate_corpus_threshold": self._settings.rag_flat_gate_corpus_threshold,
+                    "flat_gate_upper_score": self._settings.rag_flat_gate_upper_score,
+                    "flat_gate_min_margin": self._settings.rag_flat_gate_min_margin,
+                    "flat_gate_evaluated": False,
+                    "flat_gate_triggered": False,
                     "refusal_reason": "EMPTY_INDEXED_CORPUS",
                 },
             )
@@ -573,6 +584,7 @@ class HybridRetriever:
                 layer1_refused=True,
                 refusal_reason="NO_CANDIDATES_RETRIEVED",
                 retrieval_debug={
+                    "bm25_chunks": bm25_chunks,
                     "indexed_pool_size": len(indexed_map),
                     "base_top_k": base_top_k,
                     "effective_top_k": effective_top_k,
@@ -585,7 +597,15 @@ class HybridRetriever:
                     "rrf_candidates": 0,
                     "embedding_latency_ms": emb_res.latency_ms,
                     "top_rerank_score": None,
+                    "rerank_tail_scores": [],
+                    "rerank_tail_median": None,
+                    "rerank_margin": None,
                     "min_rerank_score": self._settings.rag_min_rerank_score,
+                    "flat_gate_corpus_threshold": self._settings.rag_flat_gate_corpus_threshold,
+                    "flat_gate_upper_score": self._settings.rag_flat_gate_upper_score,
+                    "flat_gate_min_margin": self._settings.rag_flat_gate_min_margin,
+                    "flat_gate_evaluated": False,
+                    "flat_gate_triggered": False,
                     "refusal_reason": "NO_CANDIDATES_RETRIEVED",
                 },
             )
@@ -667,26 +687,53 @@ class HybridRetriever:
                     )
                 )
 
-        top_rerank = max((ev.rerank_score for ev in evidences), default=None)
+        sorted_scores = sorted((ev.rerank_score for ev in evidences), reverse=True)
+        top_rerank = sorted_scores[0] if sorted_scores else None
+        tail_scores = sorted_scores[1:5]
+        rerank_tail_median = (
+            round(float(statistics.median(tail_scores)), 6) if tail_scores else None
+        )
+        rerank_margin = (
+            round(float(top_rerank - rerank_tail_median), 6)
+            if (top_rerank is not None and rerank_tail_median is not None)
+            else None
+        )
+
+        flat_gate_evaluated = False
+        flat_gate_triggered = False
+        refusal_reason: str | None = None
+
         if enable_layer1_refusal:
-            layer1_refused = (
-                not evidences
-                or top_rerank is None
-                or top_rerank < self._settings.rag_min_rerank_score
-            )
+            min_sc = self._settings.rag_min_rerank_score
+            if not evidences or top_rerank is None:
+                layer1_refused = True
+                refusal_reason = "RERANK_EMPTY"
+            elif top_rerank < min_sc:
+                layer1_refused = True
+                refusal_reason = f"TOP_RERANK_BELOW_THRESHOLD({top_rerank:.4f}<{min_sc:.4f})"
+            else:
+                layer1_refused = False
+                # v1.5 大文档分布感知 Layer 1 门控：
+                # 当 bm25_chunks > 200 且 top1 落入灰区 [min_rerank_score, 0.72) 时，
+                # 检查 margin = top1 - median(top2..top5) < 0.08，命中平坦分布直接短路拒答。
+                if (
+                    enable_rerank
+                    and bm25_chunks > self._settings.rag_flat_gate_corpus_threshold
+                    and min_sc <= top_rerank < self._settings.rag_flat_gate_upper_score
+                    and rerank_margin is not None
+                ):
+                    flat_gate_evaluated = True
+                    if rerank_margin < self._settings.rag_flat_gate_min_margin:
+                        flat_gate_triggered = True
+                        layer1_refused = True
+                        refusal_reason = "FLAT_SCORE_DISTRIBUTION_LARGE_CORPUS"
         else:
             layer1_refused = not evidences
-
-        refusal_reason = None
-        if layer1_refused:
-            min_sc = self._settings.rag_min_rerank_score
-            refusal_reason = (
-                "RERANK_EMPTY"
-                if top_rerank is None
-                else f"TOP_RERANK_BELOW_THRESHOLD({top_rerank:.4f}<{min_sc:.4f})"
-            )
+            if layer1_refused:
+                refusal_reason = "RERANK_EMPTY"
 
         debug_payload: dict[str, Any] = {
+            "bm25_chunks": bm25_chunks,
             "indexed_pool_size": len(indexed_map),
             "base_top_k": base_top_k,
             "effective_top_k": effective_top_k,
@@ -704,7 +751,15 @@ class HybridRetriever:
             "enable_rerank": enable_rerank,
             "enable_layer1_refusal": enable_layer1_refusal,
             "top_rerank_score": top_rerank,
+            "rerank_tail_scores": tail_scores,
+            "rerank_tail_median": rerank_tail_median,
+            "rerank_margin": rerank_margin,
             "min_rerank_score": self._settings.rag_min_rerank_score,
+            "flat_gate_corpus_threshold": self._settings.rag_flat_gate_corpus_threshold,
+            "flat_gate_upper_score": self._settings.rag_flat_gate_upper_score,
+            "flat_gate_min_margin": self._settings.rag_flat_gate_min_margin,
+            "flat_gate_evaluated": flat_gate_evaluated,
+            "flat_gate_triggered": flat_gate_triggered,
             "layer1_refused": layer1_refused,
             "refusal_reason": refusal_reason,
             "candidates": [

@@ -1,0 +1,408 @@
+{
+  "fast": {
+    "router_version": "rule-v2",
+    "total": 36,
+    "tp": 9,
+    "fp": 1,
+    "tn": 17,
+    "fn": 9,
+    "accuracy": 0.7222,
+    "slow_precision": 0.9,
+    "slow_recall": 0.5,
+    "slow_f1": 0.6429,
+    "borderline_count": 3,
+    "escalated": [],
+    "avg_latency_us": 9.58,
+    "max_latency_us": 31,
+    "errors": [
+      {
+        "type": "FN",
+        "id": "BLIND-S01",
+        "question": "超五十万的合作项目目前一共有几单？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 2,
+          "matched": [
+            "which_deals"
+          ],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": true,
+          "reason": "弱特征不足（which_deals，净分 2 < 3）",
+          "router_version": "rule-v2",
+          "latency_us": 28
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S02",
+        "question": "金额在两百万以上的采购单子能帮我筛出来吗？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 2,
+          "matched": [
+            "amount_threshold"
+          ],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": true,
+          "reason": "弱特征不足（amount_threshold，净分 2 < 3）",
+          "router_version": "rule-v2",
+          "latency_us": 11
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S04",
+        "question": "已经走完人工确认放行的项目总金额加一块是多少？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 1,
+          "matched": [
+            "sum_term"
+          ],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "弱特征不足（sum_term，净分 1 < 3）",
+          "router_version": "rule-v2",
+          "latency_us": 9
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S05",
+        "question": "有哪些供应商签的单子到现在还没走完内部复查环节？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 8
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S06",
+        "question": "食品板块和电商板块的营收差距到底有多大？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 6
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S07",
+        "question": "把手里签好的几个合同按金额从高往低排一下",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 10
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S08",
+        "question": "去年和前年相比，公司净利润是涨了还是跌了，变化幅度大概多少？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 9
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S12",
+        "question": "按合同里约定的税率算，仓储自动化那笔单子的税额大概是多少？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 8
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S16",
+        "question": "对照咱们的审批管理办法，看看哪几份合同达到了总裁终审的门槛？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "fast",
+          "score": 2,
+          "matched": [
+            "which_deals"
+          ],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": true,
+          "reason": "弱特征不足（which_deals，净分 2 < 3）",
+          "router_version": "rule-v2",
+          "latency_us": 10
+        }
+      },
+      {
+        "type": "FP",
+        "id": "BLIND-F16",
+        "question": "2024年全球市值排名前三的科技公司分别是哪几家？",
+        "decision": {
+          "path": "slow",
+          "raw_decision": "slow",
+          "final_route": "slow",
+          "policy_applied": "fast",
+          "score": 11,
+          "matched": [
+            "stat_aggregate",
+            "which_deals"
+          ],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "命中强特征：stat_aggregate",
+          "router_version": "rule-v2",
+          "latency_us": 8
+        }
+      }
+    ]
+  },
+  "conservative_slow": {
+    "router_version": "rule-v2",
+    "total": 36,
+    "tp": 12,
+    "fp": 1,
+    "tn": 17,
+    "fn": 6,
+    "accuracy": 0.8056,
+    "slow_precision": 0.9231,
+    "slow_recall": 0.6667,
+    "slow_f1": 0.7742,
+    "borderline_count": 3,
+    "escalated": [
+      {
+        "id": "BLIND-S01",
+        "expected": "slow",
+        "question": "超五十万的合作项目目前一共有几单？",
+        "matched": [
+          "which_deals"
+        ],
+        "suppressed": [],
+        "score": 2
+      },
+      {
+        "id": "BLIND-S02",
+        "expected": "slow",
+        "question": "金额在两百万以上的采购单子能帮我筛出来吗？",
+        "matched": [
+          "amount_threshold"
+        ],
+        "suppressed": [],
+        "score": 2
+      },
+      {
+        "id": "BLIND-S16",
+        "expected": "slow",
+        "question": "对照咱们的审批管理办法，看看哪几份合同达到了总裁终审的门槛？",
+        "matched": [
+          "which_deals"
+        ],
+        "suppressed": [],
+        "score": 2
+      }
+    ],
+    "avg_latency_us": 7.44,
+    "max_latency_us": 9,
+    "errors": [
+      {
+        "type": "FN",
+        "id": "BLIND-S04",
+        "question": "已经走完人工确认放行的项目总金额加一块是多少？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "conservative_slow",
+          "score": 1,
+          "matched": [
+            "sum_term"
+          ],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "弱特征不足（sum_term，净分 1 < 3）",
+          "router_version": "rule-v2",
+          "latency_us": 8
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S05",
+        "question": "有哪些供应商签的单子到现在还没走完内部复查环节？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "conservative_slow",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 7
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S06",
+        "question": "食品板块和电商板块的营收差距到底有多大？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "conservative_slow",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 6
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S07",
+        "question": "把手里签好的几个合同按金额从高往低排一下",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "conservative_slow",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 7
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S08",
+        "question": "去年和前年相比，公司净利润是涨了还是跌了，变化幅度大概多少？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "conservative_slow",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 8
+        }
+      },
+      {
+        "type": "FN",
+        "id": "BLIND-S12",
+        "question": "按合同里约定的税率算，仓储自动化那笔单子的税额大概是多少？",
+        "decision": {
+          "path": "fast",
+          "raw_decision": "fast",
+          "final_route": "fast",
+          "policy_applied": "conservative_slow",
+          "score": 0,
+          "matched": [],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "单文档条款/单表查值/库外或陷阱题，走 V3 快路径（Layer 1 零 LLM 短路）",
+          "router_version": "rule-v2",
+          "latency_us": 8
+        }
+      },
+      {
+        "type": "FP",
+        "id": "BLIND-F16",
+        "question": "2024年全球市值排名前三的科技公司分别是哪几家？",
+        "decision": {
+          "path": "slow",
+          "raw_decision": "slow",
+          "final_route": "slow",
+          "policy_applied": "conservative_slow",
+          "score": 11,
+          "matched": [
+            "stat_aggregate",
+            "which_deals"
+          ],
+          "suppressed": [],
+          "clause_penalty": 0,
+          "borderline": false,
+          "reason": "命中强特征：stat_aggregate",
+          "router_version": "rule-v2",
+          "latency_us": 7
+        }
+      }
+    ]
+  }
+}

@@ -76,6 +76,7 @@ class SQLResultSnapshot(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
     row_count: int = Field(default=0, ge=0)
     truncated: bool = False
+    semantic_warnings: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):

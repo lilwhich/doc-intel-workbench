@@ -50,8 +50,10 @@ AGENT_TOOL_DECLARATIONS: list[dict[str, Any]] = [
     {
         "name": "sql_query",
         "description": (
-            "对 PostgreSQL 只读业务台账表（仅限 contract_ledger、financial_metrics_ledger、"
-            "documents）执行只读 SELECT 查询，用于金额筛选、统计汇总、排序与复核状态核对。"
+            "对 PostgreSQL 只读业务台账视图与表（优先查 v_approved_contracts、"
+            "v_approved_financial_metrics；仅在明确查待复核/全状态核对时查 "
+            "contract_ledger、financial_metrics_ledger 及 documents）"
+            "执行只读 SELECT 查询，用于金额筛选、统计汇总、排序与复核状态核对。"
             "严禁任何写操作、系统表访问或危险函数，最多返回 50 行。"
         ),
         "parameters": {
@@ -134,6 +136,7 @@ class _AgentRunState:
     tool_calls: list[ToolCallTraceItem] = field(default_factory=list)
     sql_attempts: list[SQLAttemptRecord] = field(default_factory=list)
     sql_results: list[SQLResultSnapshot] = field(default_factory=list)
+    semantic_warnings: list[dict[str, Any]] = field(default_factory=list)
     calc_results: list[dict[str, Any]] = field(default_factory=list)
     search_debugs: list[dict[str, Any]] = field(default_factory=list)
     sql_called: bool = False
@@ -145,10 +148,13 @@ class _AgentRunState:
 
     def tool_derived_values(self) -> list[object]:
         """当次 Trace 中 sql_results 纯数值单元格与 safe_calc 的真实返回值。
-        严禁对 UUID / ID 列或普通文本字符串跑正则抽数，防止泄漏碎片数字绕过引用核验。
+        - 严禁将携带 semantic_warnings（疑似未复核或跨口径聚合）的 SQL 结果加入引用核验豁免池；
+        - 严禁对 UUID / ID 列或普通文本字符串跑正则抽数，防止泄漏碎片数字绕过引用核验。
         """
         values: list[object] = []
         for snap in self.sql_results:
+            if snap.semantic_warnings:
+                continue
             for row in snap.rows:
                 for col, v in row.items():
                     if v is None or isinstance(v, bool):
@@ -192,6 +198,7 @@ class _AgentRunState:
             "tool_calls": [t.model_dump(mode="json") for t in self.tool_calls],
             "sql_attempts": [a.model_dump(mode="json") for a in self.sql_attempts],
             "sql_results": [r.model_dump(mode="json") for r in self.sql_results],
+            "semantic_warnings": list(self.semantic_warnings),
             "calc_results": list(self.calc_results),
         }
 
@@ -318,7 +325,21 @@ class AgentRunner:
             if sql_res.ok:
                 state.consecutive_sql_db_errors = 0
                 status_str = "SUCCESS"
-                summary = f"查询成功，返回 {sql_res.row_count} 行"
+                warnings_dicts = [w.model_dump(mode="json") for w in sql_res.semantic_warnings]
+                if warnings_dicts:
+                    warn_codes = ", ".join(w.code for w in sql_res.semantic_warnings)
+                    summary = f"查询成功，返回 {sql_res.row_count} 行（语义告警：{warn_codes}）"
+                    for wd in warnings_dicts:
+                        state.semantic_warnings.append(
+                            {
+                                "attempt": attempt_no,
+                                "step": step_num,
+                                **wd,
+                            }
+                        )
+                else:
+                    summary = f"查询成功，返回 {sql_res.row_count} 行"
+
                 snapshot = SQLResultSnapshot(
                     intent=intent,
                     sql=sql_res.rewritten_sql or raw_sql,
@@ -326,16 +347,23 @@ class AgentRunner:
                     rows=sql_res.rows,
                     row_count=sql_res.row_count,
                     truncated=sql_res.row_count >= self._sql_tool.max_rows,
+                    semantic_warnings=warnings_dicts,
                 )
                 state.sql_results.append(snapshot)
-                # 返回给模型的精简紧凑载荷：行用列序数组（省去逐行重复键名），不回显已知 SQL
-                resp_payload: dict[str, Any] = {
-                    "ok": True,
-                    "columns": snapshot.columns,
-                    "rows": [[row.get(c) for c in snapshot.columns] for row in snapshot.rows],
-                    "row_count": snapshot.row_count,
-                    **({"truncated": True} if snapshot.truncated else {}),
-                }
+                # 返回给模型的精简紧凑载荷：存在语义告警时置顶注入显式提示，再附列序数组
+                resp_payload: dict[str, Any] = {}
+                if sql_res.semantic_warning_notice:
+                    resp_payload["semantic_warning_notice"] = sql_res.semantic_warning_notice
+                    resp_payload["semantic_warnings"] = warnings_dicts
+                resp_payload.update(
+                    {
+                        "ok": True,
+                        "columns": snapshot.columns,
+                        "rows": [[row.get(c) for c in snapshot.columns] for row in snapshot.rows],
+                        "row_count": snapshot.row_count,
+                        **({"truncated": True} if snapshot.truncated else {}),
+                    }
+                )
             elif sql_res.blocked_by_guard:
                 status_str = "BLOCKED"
                 summary = sql_res.error or "SQL 被 AST 安全护栏拦截"
@@ -377,6 +405,7 @@ class AgentRunner:
                     error=sql_res.error,
                     row_count=sql_res.row_count,
                     latency_ms=sql_res.latency_ms,
+                    semantic_warnings=list(sql_res.semantic_warnings),
                 )
             )
             trace_item = ToolCallTraceItem(

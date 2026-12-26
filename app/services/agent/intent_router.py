@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 ROUTER_VERSION = "rule-v2"
 RoutePath = Literal["fast", "slow"]
+BorderlinePolicy = Literal["fast", "conservative_slow"]
 
 # ---- 强特征：明确/隐式计算、聚合排序、台账查询、跨源合规与口语化待审状态 ----
 # 注意：计算/聚合类强特征（_COMPUTE_STRONG_KEYS）不受“制度原文查询”抑制；
@@ -98,6 +99,7 @@ _WEAK_PATTERNS: dict[str, tuple[re.Pattern[str], int]] = {
 # ---- 负特征 / 抑制信号：单文档条款原文、制度定义与条款位置查询 ----
 _CLAUSE_RE = re.compile(
     r"(?:根据|依据|按照)[^，。？?]{0,40}条款\s*\d|条款\s*\d+\.\d+|第\s*\d+\s*条"
+    r"|(?:超过|达到|以上|以下|低于|高于)[^，。？?]{0,12}时[^，。？?]{0,20}(?:审批权限|审批流程|审批时限|审批层级|标准|规定|要求)"
 )
 _DOC_QUOTE_SUPPRESS_RE = re.compile(
     r"条款原文|原文(?:是)?怎么写|原文(?:是)?怎么约定|原文中直接写明"
@@ -107,8 +109,19 @@ _DOC_QUOTE_SUPPRESS_RE = re.compile(
 _WEAK_THRESHOLD = 3
 
 
-def decide_route(question: str) -> dict[str, Any]:
-    """返回可 JSON 序列化的路由决策 dict（含 path、score、matched、borderline、latency_us）。"""
+def decide_route(
+    question: str,
+    *,
+    borderline_policy: BorderlinePolicy = "fast",
+) -> dict[str, Any]:
+    """返回可 JSON 序列化的路由决策 dict。
+
+    包含审计字段：
+    - raw_decision: 规则快筛原始判定（'fast' | 'slow'）
+    - borderline: 是否落入规则灰区
+    - policy_applied: 本次生效的灰区策略（'fast' | 'conservative_slow'）
+    - final_route / path: 最终执行路径（'fast' | 'slow'）
+    """
     start = time.perf_counter()
     text = (question or "").strip()
 
@@ -135,19 +148,20 @@ def decide_route(question: str) -> dict[str, Any]:
     weak_net = max(0, weak_score - clause_penalty)
 
     if strong:
-        path: RoutePath = "slow"
+        raw_decision: RoutePath = "slow"
         reason = "命中强特征：" + "、".join(strong)
         score = 10 + len(strong)
         borderline = False
     elif weak_net >= _WEAK_THRESHOLD:
-        path = "slow"
+        raw_decision = "slow"
         reason = f"弱特征累计 {weak_net} 分（{'、'.join(weak_hits)}）≥ {_WEAK_THRESHOLD}"
         score = weak_net
         borderline = weak_net == _WEAK_THRESHOLD
     else:
-        path = "fast"
+        raw_decision = "fast"
         score = weak_net
-        borderline = bool(suppressed_features) or (1 <= weak_net < _WEAK_THRESHOLD)
+        # 灰区定义：触发了强特征抑制，或弱特征净分紧贴阈值（差 1 分即达慢路径）
+        borderline = bool(suppressed_features) or (weak_net == _WEAK_THRESHOLD - 1)
         if suppressed_features:
             reason = (
                 f"命中条款原文/制度规定查询抑制信号，已抑制词面特征（{'、'.join(suppressed_features)}），"
@@ -158,8 +172,20 @@ def decide_route(question: str) -> dict[str, Any]:
         else:
             reason = f"弱特征不足（{'、'.join(weak_hits)}，净分 {weak_net} < {_WEAK_THRESHOLD}）"
 
+    policy_applied: BorderlinePolicy = (
+        "conservative_slow" if borderline_policy == "conservative_slow" else "fast"
+    )
+    if raw_decision == "fast" and borderline and policy_applied == "conservative_slow":
+        final_route: RoutePath = "slow"
+        reason = f"{reason}；命中灰区保守策略（conservative_slow），升级至 Agent 慢路径"
+    else:
+        final_route = raw_decision
+
     return {
-        "path": path,
+        "path": final_route,
+        "raw_decision": raw_decision,
+        "final_route": final_route,
+        "policy_applied": policy_applied,
         "score": score,
         "matched": [*strong, *weak_hits],
         "suppressed": suppressed_features,
