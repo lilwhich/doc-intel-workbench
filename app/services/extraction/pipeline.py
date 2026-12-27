@@ -29,10 +29,158 @@ from app.services.cleaning.engine import (
 )
 from app.services.cleaning.gatekeeper import RecordGateResult, ReviewCandidate, ThreeTierGatekeeper
 from app.services.cleaning.precedence import resolve_financial_metric_precedence
+from app.services.cleaning.registry import (
+    detect_monetary_unit_multiplier,
+    detect_table_context_monetary_unit,
+    infer_document_fiscal_period,
+    raw_amount_has_scale_unit,
+    resolve_relative_fiscal_period,
+)
 from app.services.extraction.extractor import StructuredExtractor
 from app.services.extraction.llm_client import GeminiLLMClient, StructuredLLMClient
 
 logger = logging.getLogger(__name__)
+
+
+_NON_MONETARY_METRIC_HINTS: tuple[str, ...] = (
+    "比率",
+    "比例",
+    "率",
+    "占比",
+    "每股",
+    "股数",
+    "人数",
+    "员工",
+    "天数",
+    "次",
+)
+
+
+def _infer_context_unit_for_bundle(
+    bundle_fields: list[Any],
+    engine: DeclarativeCleaningEngine,
+    chunks_by_idx: dict[int, ChunkSourceRef],
+) -> tuple[Decimal, str, str] | None:
+    """
+    基于 metric_name 与 metric_value 所在切片（及同页紧邻短表头块）确定性识别显式金额量级单位。
+    返回 (multiplier, unit_label, source_tag)；若非金额指标或无明确唯一单位返回 None。
+    """
+    metric_name_val = ""
+    metric_value_field: Any = None
+    for f in bundle_fields:
+        canonical = engine.resolve_field_name(f.raw_key)
+        if canonical == "metric_name" and f.raw_value:
+            metric_name_val = str(f.raw_value).strip()
+        elif canonical == "metric_value" and metric_value_field is None:
+            metric_value_field = f
+
+    if metric_value_field is None or not metric_value_field.raw_value:
+        return None
+    if raw_amount_has_scale_unit(metric_value_field.raw_value):
+        return None
+    if any(h in metric_name_val for h in _NON_MONETARY_METRIC_HINTS):
+        return None
+
+    # 1. 优先检查指标名自身括号单位（如“营业收入（万元）”）
+    from_name = detect_table_context_monetary_unit(metric_name_val)
+    if from_name is not None and from_name[0] > Decimal("1"):
+        return from_name[0], from_name[1], "metric_name"
+
+    src_idx = getattr(metric_value_field, "source_chunk_index", None)
+    if src_idx is None:
+        return None
+    src_chunk = chunks_by_idx.get(src_idx)
+    if src_chunk is None:
+        return None
+
+    # 2. 检查来源切片自身表头/首部（覆盖表内“单位：万元/千元/亿元”声明）
+    from_chunk = detect_table_context_monetary_unit(src_chunk.content)
+    if from_chunk is not None:
+        return from_chunk[0], from_chunk[1], f"chunk_{src_idx}"
+
+    # 3. 检查同页紧邻前一个短表头块（例如单独一行的“单位：人民币万元”）
+    prev_chunk = chunks_by_idx.get(src_idx - 1)
+    if (
+        prev_chunk is not None
+        and prev_chunk.page_num == src_chunk.page_num
+        and prev_chunk.chunk_type != "table"
+        and len(prev_chunk.content) <= 500
+    ):
+        from_prev = detect_table_context_monetary_unit(prev_chunk.content)
+        if from_prev is not None:
+            return from_prev[0], from_prev[1], f"prev_chunk_{src_idx - 1}"
+
+    return None
+
+
+def _clean_financial_bundle_with_context(
+    bundle: Any,
+    *,
+    engine: DeclarativeCleaningEngine,
+    chunks_by_idx: dict[int, ChunkSourceRef],
+    doc_fiscal_period: str | None,
+) -> RecordCleaningResult:
+    """
+    清洗单条财报记录前，应用两项确定性上下文增强（不篡改 bundle.fields 以保持 TIER2 原文核验严格）：
+    1. 相对期间归一化：“本报告期/本报告期末/上年度末”基于文档明确报告期解析；
+    2. 表头金额量级单位继承：当来源表/指标名明确声明“单位：万元/千元/亿元”而 LLM 遗漏或
+       退回默认“元/CNY”时，确定性补齐表级单位并落盘血缘，杜绝 1,000× / 10,000× 静默错账。
+    """
+    raw_inputs: list[RawFieldInput] = []
+    lineage_notes: dict[str, list[str]] = {}
+    has_unit_field = False
+    unit_idx: int | None = None
+    unit_raw_val: str | None = None
+
+    for f in bundle.fields:
+        canonical = engine.resolve_field_name(f.raw_key)
+        val = f.raw_value
+        if canonical == "fiscal_period" and val:
+            resolved_p = resolve_relative_fiscal_period(val, doc_fiscal_period)
+            if resolved_p:
+                lineage_notes.setdefault("fiscal_period", []).append(
+                    f"context_period:{val.strip()}->{resolved_p}"
+                )
+                val = resolved_p
+        elif canonical == "metric_unit":
+            has_unit_field = True
+            unit_idx = len(raw_inputs)
+            unit_raw_val = val
+        raw_inputs.append(RawFieldInput(raw_key=f.raw_key, raw_value=val))
+
+    ctx_unit = _infer_context_unit_for_bundle(bundle.fields, engine, chunks_by_idx)
+    if ctx_unit is not None:
+        ctx_mult, ctx_label, ctx_src = ctx_unit
+        if ctx_mult > Decimal("1"):
+            llm_mult_info = detect_monetary_unit_multiplier(unit_raw_val)
+            # 若 LLM 未输出单位、输出空/通用 CNY/RMB/元，但表头明确声明 万元/千元/亿元，
+            # 则确定性继承表级单位
+            is_missing_or_base = (
+                not has_unit_field
+                or not (unit_raw_val or "").strip()
+                or (llm_mult_info is not None and llm_mult_info[0] == Decimal("1"))
+            )
+            if is_missing_or_base:
+                if unit_idx is not None:
+                    raw_inputs[unit_idx] = RawFieldInput(
+                        raw_key=raw_inputs[unit_idx].raw_key,
+                        raw_value=ctx_label,
+                    )
+                else:
+                    raw_inputs.append(RawFieldInput(raw_key="metric_unit", raw_value=ctx_label))
+                tag = (
+                    f"context_unit:override_{unit_raw_val}->{ctx_label}({ctx_src})"
+                    if (unit_raw_val or "").strip()
+                    else f"context_unit:inherited_{ctx_label}({ctx_src})"
+                )
+                lineage_notes.setdefault("metric_unit", []).append(tag)
+                lineage_notes.setdefault("metric_value", []).append(tag)
+
+    result = engine.clean_record(raw_inputs)
+    for fname, notes in lineage_notes.items():
+        if fname in result.fields:
+            result.fields[fname].applied_rules.extend(notes)
+    return result
 
 
 def _to_decimal_or_none(value: str | None) -> Decimal | None:
@@ -363,13 +511,15 @@ class ExtractionPipeline:
                     )
                     total_reviews += 1
                 else:
-                    # 1. 先逐条完成单记录清洗（不立即跑跨记录勾稽）
+                    # 1. 先逐条完成单记录清洗（含表头单位继承与相对报告期归一化，暂不跑跨记录勾稽）
+                    chunks_by_idx = {c.chunk_index: c for c in chunks}
+                    doc_fiscal_period = infer_document_fiscal_period(file_name)
                     raw_cleaning_results = [
-                        engine.clean_record(
-                            [
-                                RawFieldInput(raw_key=f.raw_key, raw_value=f.raw_value)
-                                for f in b.fields
-                            ]
+                        _clean_financial_bundle_with_context(
+                            b,
+                            engine=engine,
+                            chunks_by_idx=chunks_by_idx,
+                            doc_fiscal_period=doc_fiscal_period,
                         )
                         for b in bundles
                     ]

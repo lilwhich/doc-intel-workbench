@@ -20,6 +20,7 @@ build/
 data/*
 !data/demo_corpus/
 data/demo_corpus/*精华版*.pdf
+data/demo_corpus_extra/
 tmp_debug/
 
 # Testing & tooling

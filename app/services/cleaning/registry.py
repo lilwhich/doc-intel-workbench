@@ -260,6 +260,82 @@ def detect_monetary_unit_multiplier(raw_unit: str | None) -> tuple[Decimal, str]
     return None
 
 
+_TABLE_UNIT_HEADER_RE = re.compile(
+    r"(?:(?:计量|金额)?单位\s*[:：]\s*(?:人民币\s*)?|"
+    r"[（(]\s*(?:单位\s*[:：]\s*)?(?:人民币\s*)?)"
+    r"(亿元|万元|千元|元)(?!\s*/)"
+)
+_METRIC_NAME_UNIT_SUFFIX_RE = re.compile(r"[（(]\s*(?:人民币\s*)?(亿元|万元|千元)\s*[)）]")
+
+
+def detect_table_context_monetary_unit(text: str | None) -> tuple[Decimal, str] | None:
+    """
+    从表格表头、紧邻短表头块或指标名称中确定性识别唯一显式金额量级单位。
+    返回 (multiplier, raw_unit_label)，如 (Decimal('10000'), '万元')；
+    若文本同时出现互相冲突的显式单位（如同时含“单位：元”和“单位：万元”）则返回 None。
+    """
+    if not text:
+        return None
+    found_labels: set[str] = set()
+    for m in _TABLE_UNIT_HEADER_RE.finditer(text):
+        found_labels.add(m.group(1))
+    for m in _METRIC_NAME_UNIT_SUFFIX_RE.finditer(text):
+        found_labels.add(m.group(1))
+    if len(found_labels) != 1:
+        return None
+    label = next(iter(found_labels))
+    mult_info = detect_monetary_unit_multiplier(label)
+    if mult_info is None:
+        return None
+    return mult_info[0], label
+
+
+_DOC_HALF_YEAR_RE = re.compile(r"(20\d{2})\s*年?\s*(?:半年度报告|半年报|半年度|中报|中期报告|H1)")
+_DOC_QUARTER_RE = re.compile(
+    r"(20\d{2})\s*年?\s*(?:第?([1-4一二三四])季度|[-_]?Q([1-4]))",
+    re.IGNORECASE,
+)
+_DOC_ANNUAL_RE = re.compile(r"(20\d{2})\s*年?\s*(?:年度报告|年报|年度|FY)", re.IGNORECASE)
+
+_RELATIVE_CURRENT_PERIODS = frozenset(
+    {"本报告期", "本报告期末", "报告期", "报告期末", "本期", "本期末"}
+)
+_RELATIVE_PRIOR_FY_PERIODS = frozenset({"上年度末", "上年期末", "上年末", "上年度"})
+
+
+def infer_document_fiscal_period(file_name: str) -> str | None:
+    """从财报文件名确定性推断唯一基准报告期（半年度/季度优先于年度，避免“2024年半年度”误判）。"""
+    compact = re.sub(r"\s+", "", file_name or "")
+    if not compact:
+        return None
+    m_h1 = _DOC_HALF_YEAR_RE.search(compact)
+    if m_h1:
+        return f"{m_h1.group(1)}-H1"
+    m_q = _DOC_QUARTER_RE.search(compact)
+    if m_q:
+        q_raw = m_q.group(2) or m_q.group(3)
+        if q_raw and q_raw in _QUARTER_MAP:
+            return f"{m_q.group(1)}-{_QUARTER_MAP[q_raw]}"
+    m_fy = _DOC_ANNUAL_RE.search(compact)
+    if m_fy:
+        return f"{m_fy.group(1)}-FY"
+    return None
+
+
+def resolve_relative_fiscal_period(raw_period: str | None, doc_period: str | None) -> str | None:
+    """将“本报告期/本报告期末/上年度末”等相对期间基于文档基准报告期做确定性归一化。"""
+    if not raw_period or not doc_period:
+        return None
+    compact = re.sub(r"\s+", "", raw_period)
+    if compact in _RELATIVE_CURRENT_PERIODS:
+        return doc_period
+    if compact in _RELATIVE_PRIOR_FY_PERIODS:
+        m = re.match(r"^(\d{4})-", doc_period)
+        if m:
+            return f"{int(m.group(1)) - 1}-FY"
+    return None
+
+
 def parse_cn_date(value: str) -> str:
     """解析常见中文与分隔符日期为标准 ISO YYYY-MM-DD，拒绝不存在的日历日期。"""
     text = strip_whitespace(value)
@@ -387,8 +463,11 @@ def normalize_fiscal_period(value: str) -> str:
     if q_en:
         return f"{q_en.group(1)}-Q{q_en.group(2)}"
 
-    # 半年度
-    h1 = re.fullmatch(r"(\d{4})(?:年半年度|年中报|年上半年|上半年|半年度|[-_/]?H1)", text)
+    # 半年度（含半年度末/上半年末/年中报末）
+    h1 = re.fullmatch(
+        r"(\d{4})(?:年半年度末|年半年度|年中报末|年中报|年上半年末|年上半年|年中期|上半年末|上半年|半年度末|半年度|[-_/]?H1)",
+        text,
+    )
     if h1:
         return f"{h1.group(1)}-H1"
     h2 = re.fullmatch(r"(\d{4})(?:年下半年|下半年|[-_/]?H2)", text)
@@ -403,8 +482,11 @@ def normalize_fiscal_period(value: str) -> str:
             return f"{m_match.group(1)}-{month:02d}"
         raise ValueError(f"非法月份期间：{value}")
 
-    # 年度
-    fy = re.fullmatch(r"(?:(\d{4})(?:年年度|年度|年报|年|[-_/]?FY)|FY[-_/]?(\d{4}))", text)
+    # 年度（含资产负债表常见“YYYY年末/年底/年期末”）
+    fy = re.fullmatch(
+        r"(?:(\d{4})(?:年年度|年度|年报|年末|年底|年期末|年|[-_/]?FY)|FY[-_/]?(\d{4}))",
+        text,
+    )
     if fy:
         year = fy.group(1) or fy.group(2)
         return f"{year}-FY"

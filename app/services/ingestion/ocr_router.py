@@ -79,6 +79,28 @@ class GeminiOCRProvider:
         self._timeout_seconds = timeout_seconds
         self._max_retries = max_retries
         self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """懒加载复用连接池，避免多页扫描件逐页新建 TLS/代理连接引发 ConnectError。"""
+        loop = asyncio.get_running_loop()
+        if self._client is not None and not self._client.is_closed and self._client_loop is loop:
+            return self._client
+        limits = httpx.Limits(max_connections=4, max_keepalive_connections=4)
+        self._client = httpx.AsyncClient(
+            timeout=self._timeout_seconds,
+            transport=self._transport,
+            limits=limits,
+        )
+        self._client_loop = loop
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
+        self._client_loop = None
 
     async def recognize_page(self, image_bytes: bytes, page_num: int) -> list[OCRBlockResult]:
         if not self._api_key:
@@ -107,40 +129,37 @@ class GeminiOCRProvider:
         }
 
         last_error: Exception | None = None
-        async with httpx.AsyncClient(
-            timeout=self._timeout_seconds,
-            transport=self._transport,
-        ) as client:
-            for attempt in range(self._max_retries + 1):
-                try:
-                    resp = await client.post(url, json=payload, headers=headers)
-                    retryable = resp.status_code in {429, 500, 502, 503, 504}
-                    if retryable and attempt < self._max_retries:
-                        await asyncio.sleep(0.5 * (attempt + 1))
-                        continue
-                    resp.raise_for_status()
-                    data = resp.json()
-                    text = self._extract_text(data)
-                    if not text:
-                        return []
-                    return [
-                        OCRBlockResult(
-                            text=text,
-                            bbox=[full_page_bbox(page_num)],
-                            confidence=None,
-                        )
-                    ]
-                except (httpx.TimeoutException, httpx.NetworkError) as exc:
-                    last_error = exc
-                    if attempt < self._max_retries:
-                        await asyncio.sleep(0.5 * (attempt + 1))
-                        continue
-                except httpx.HTTPStatusError as exc:
-                    raise OCRProviderError(
-                        f"Gemini OCR 请求失败（HTTP {exc.response.status_code}）"
-                    ) from exc
-                except Exception as exc:
-                    raise OCRProviderError("Gemini OCR 响应解析失败") from exc
+        client = self._get_client()
+        for attempt in range(self._max_retries + 1):
+            try:
+                resp = await client.post(url, json=payload, headers=headers)
+                retryable = resp.status_code in {429, 500, 502, 503, 504}
+                if retryable and attempt < self._max_retries:
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+                text = self._extract_text(data)
+                if not text:
+                    return []
+                return [
+                    OCRBlockResult(
+                        text=text,
+                        bbox=[full_page_bbox(page_num)],
+                        confidence=None,
+                    )
+                ]
+            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                last_error = exc
+                if attempt < self._max_retries:
+                    await asyncio.sleep(0.5 * (2**attempt))
+                    continue
+            except httpx.HTTPStatusError as exc:
+                raise OCRProviderError(
+                    f"Gemini OCR 请求失败（HTTP {exc.response.status_code}）"
+                ) from exc
+            except Exception as exc:
+                raise OCRProviderError("Gemini OCR 响应解析失败") from exc
 
         raise OCRProviderError("Gemini OCR 请求超时或网络异常") from last_error
 

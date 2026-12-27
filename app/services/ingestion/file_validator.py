@@ -130,6 +130,11 @@ def validate_upload_bytes(
     raw_name = (raw_filename or "").replace("\\", "/")
     ext = Path(raw_name).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
+        if ext == ".doc":
+            raise UnsupportedMediaTypeError(
+                "不支持旧版二进制 .doc 格式，请先另存为 .docx 或导出 .pdf 后上传"
+                "（仅支持 .pdf / .docx / .xlsx）"
+            )
         raise UnsupportedMediaTypeError(
             f"不支持的文件类型：{ext or '无后缀'}，仅支持 .pdf / .docx / .xlsx"
         )

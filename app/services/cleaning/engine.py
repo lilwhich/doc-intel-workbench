@@ -541,6 +541,67 @@ class DeclarativeCleaningEngine:
                         total_val_f.status = "FAILED"
                         total_val_f.error_reason = _append_reason(total_val_f.error_reason, detail)
 
+        # 同文档跨表量级冲突防错账（如同一指标同时抽到元与万元且漏乘 1,000x / 10,000x）
+        if self.ruleset.doc_category == "financial_report":
+            self._check_batch_scale_conflicts(results)
+
+    @staticmethod
+    def _strip_metric_unit_suffix(name: str) -> str:
+        return re.sub(r"[（(]\s*(?:人民币\s*)?(?:亿元|万元|千元|元)\s*[)）]\s*$", "", name).strip()
+
+    def _check_batch_scale_conflicts(self, results: list[RecordCleaningResult]) -> None:
+        """检测同文档同基准指标间 1,000× / 10,000× / 1e8× 量级跳变，阻断漏乘单位静默通过。"""
+        by_base_metric: dict[str, list[tuple[RecordCleaningResult, Decimal]]] = {}
+        for rec in results:
+            m_name_f = rec.fields.get("metric_name")
+            m_val_f = rec.fields.get("metric_value")
+            m_unit_f = rec.fields.get("metric_unit")
+            if (
+                m_name_f is None
+                or m_val_f is None
+                or m_name_f.status != "SUCCESS"
+                or m_val_f.status != "SUCCESS"
+                or not m_name_f.cleaned_value
+                or not m_val_f.cleaned_value
+            ):
+                continue
+            if m_unit_f is not None and m_unit_f.cleaned_value not in (None, "", "CNY"):
+                continue
+            val_abs = abs(Decimal(m_val_f.cleaned_value))
+            if val_abs <= Decimal("0"):
+                continue
+            base_name = self._strip_metric_unit_suffix(m_name_f.cleaned_value)
+            if not base_name:
+                continue
+            by_base_metric.setdefault(base_name, []).append((rec, val_abs))
+
+        scale_bands = (
+            (Decimal("900"), Decimal("1100"), "1000"),
+            (Decimal("9000"), Decimal("11000"), "10000"),
+            (Decimal("90000000"), Decimal("110000000"), "100000000"),
+        )
+        for base_name, items in by_base_metric.items():
+            if len(items) < 2:
+                continue
+            max_val = max(v for _, v in items)
+            for rec, val in items:
+                if val >= max_val:
+                    continue
+                ratio = max_val / val
+                for lo, hi, scale_label in scale_bands:
+                    if lo <= ratio <= hi:
+                        detail = (
+                            f"疑似跨表金额量级冲突：指标 {base_name} 同文档存在约 "
+                            f"{scale_label} 倍数值差异（{val} vs {max_val}），"
+                            "请核对表头单位（元/千元/万元/亿元）"
+                        )
+                        val_f = rec.fields["metric_value"]
+                        val_f.applied_rules.append(f"cross:scale_conflict_{scale_label}x")
+                        rec.cross_field_errors.append(detail)
+                        val_f.status = "FAILED"
+                        val_f.error_reason = _append_reason(val_f.error_reason, detail)
+                        break
+
 
 def _append_reason(existing: str | None, addition: str) -> str:
     if not existing:

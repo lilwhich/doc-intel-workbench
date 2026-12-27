@@ -206,7 +206,7 @@ def _resolve_pdfplumber_table_grid(table) -> list[list[str]]:
     ]
 
     rows_obj = getattr(table, "rows", None) or []
-    cell_origin_text: dict[tuple[float, float, float, float], str] = {}
+    cell_origin_info: dict[tuple[float, float, float, float], tuple[str, int, int]] = {}
     row_y_bounds: list[tuple[float, float] | None] = []
     col_x_bounds: list[tuple[float, float] | None] = [None] * num_cols
 
@@ -224,7 +224,8 @@ def _resolve_pdfplumber_table_grid(table) -> list[list[str]]:
             cell_box = row_cells[c_idx]
             if cell_box is not None:
                 text = sanitize_md_cell(padded_raw[r_idx][c_idx])
-                cell_origin_text[cell_box] = text
+                if cell_box not in cell_origin_info:
+                    cell_origin_info[cell_box] = (text, r_idx, c_idx)
                 existing_x = col_x_bounds[c_idx]
                 if existing_x is None or (cell_box[2] - cell_box[0]) < (
                     existing_x[1] - existing_x[0]
@@ -239,7 +240,10 @@ def _resolve_pdfplumber_table_grid(table) -> list[list[str]]:
                 resolved[r_idx][c_idx] = sanitize_md_cell(val)
                 continue
 
-            # val is None：仅当物理单元格几何框真实覆盖目标网格中心点时才回填合并值
+            # val is None：仅当物理单元格几何框真实覆盖目标网格中心点时才回填合并值。
+            # 数据行（r_idx >= 1）的纯横向跨列合并格（origin_row == r_idx, c_idx > origin_col）
+            # 仅保留首列文案，后续横向延伸子列置空，避免担保/衍生品宽表同行文案重复污染；
+            # 第 0 行多级父表头与纵向跨行合并（origin_row < r_idx）保持回填以维持语义对齐。
             filled = ""
             if (
                 r_idx < len(row_y_bounds)
@@ -250,13 +254,25 @@ def _resolve_pdfplumber_table_grid(table) -> list[list[str]]:
                 cx0, cx1 = col_x_bounds[c_idx]  # type: ignore[misc]
                 mid_x = (cx0 + cx1) / 2.0
                 mid_y = (ry0 + ry1) / 2.0
-                for box, origin_txt in cell_origin_text.items():
+                for box, (origin_txt, origin_r, origin_c) in cell_origin_info.items():
                     if (
                         box[0] - 1.0 <= mid_x <= box[2] + 1.0
                         and box[1] - 1.0 <= mid_y <= box[3] + 1.0
                         and origin_txt
                     ):
-                        filled = origin_txt
+                        if (
+                            r_idx >= 1
+                            and origin_r == r_idx
+                            and c_idx > origin_c
+                            and (
+                                c_idx >= origin_c + 2
+                                or len(origin_txt) >= 16
+                                or any(ch.isdigit() for ch in origin_txt)
+                            )
+                        ):
+                            filled = ""
+                        else:
+                            filled = origin_txt
                         break
 
             resolved[r_idx][c_idx] = filled

@@ -1,7 +1,7 @@
 # DocIntel Workbench — 轻量级智能文档解析、清洗复核与跨源问答工作台
 
 [![CI](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml)
-![Version 1.5.0](https://img.shields.io/badge/Version-1.5.0-1d4ed8)
+![Version 1.5.1](https://img.shields.io/badge/Version-1.5.1-1d4ed8)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)

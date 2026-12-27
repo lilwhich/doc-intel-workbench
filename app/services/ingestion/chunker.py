@@ -332,10 +332,41 @@ def chunk_document(
 
         if block.block_type == "ocr_block":
             flush_text_buffer(current_section)
-            for part in _split_into_sentences(raw_text, target_max, target_min):
+            ocr_sentences = _split_into_sentences(raw_text, target_max, target_min)
+            if not ocr_sentences:
+                continue
+            # 与普通正文保持一致的分组合并策略（按 target_max 与句子级 overlap 聚合），
+            # 防止多页扫描件 OCR 退化为数百个单句微切片并引发跨句 GROUNDING 误报
+            ocr_groups: list[list[str]] = []
+            cur_group: list[str] = []
+            cur_len = 0
+            for sent in ocr_sentences:
+                sep_len = 1 if cur_group else 0
+                if cur_group and cur_len + sep_len + len(sent) > target_max:
+                    ocr_groups.append(cur_group)
+                    ov_sents: list[str] = []
+                    if overlap_chars > 0:
+                        acc = 0
+                        for prev in reversed(cur_group):
+                            add = len(prev) + (1 if ov_sents else 0)
+                            if acc + add > overlap_chars:
+                                break
+                            if acc + add + 1 + len(sent) > target_max:
+                                break
+                            ov_sents.insert(0, prev)
+                            acc += add
+                    cur_group = ov_sents + [sent]
+                    cur_len = sum(len(s) for s in cur_group) + max(0, len(cur_group) - 1)
+                else:
+                    cur_group.append(sent)
+                    cur_len += sep_len + len(sent)
+            if cur_group:
+                ocr_groups.append(cur_group)
+
+            for grp in ocr_groups:
                 emit_chunk(
                     chunk_type="ocr_block",
-                    content=part,
+                    content="\n".join(grp),
                     section_title=current_section,
                     page_num=block.page_num,
                     bboxes=block.bbox,
