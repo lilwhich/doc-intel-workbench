@@ -64,6 +64,7 @@ fields:
     cleaners:
       - strip_whitespace
       - normalize_cn_brackets
+      - reject_blank_template_label
     validators:
       - type: min_length
         min: 2
@@ -85,6 +86,7 @@ fields:
     cleaners:
       - strip_whitespace
       - normalize_cn_brackets
+      - reject_blank_template_label
     validators:
       - type: min_length
         min: 2

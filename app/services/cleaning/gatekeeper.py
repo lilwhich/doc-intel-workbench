@@ -14,6 +14,7 @@ from app.services.cleaning.engine import (
     DeclarativeCleaningEngine,
     RecordCleaningResult,
 )
+from app.services.cleaning.registry import normalize_fiscal_period
 
 TriggerTier = Literal["TIER1_RULE", "TIER2_GROUNDING", "TIER3_OCR_OR_CONSISTENCY"]
 
@@ -26,6 +27,26 @@ _TIER_PRIORITY: dict[TriggerTier, int] = {
 _THREE_DECIMALS = Decimal("0.001")
 _PUNCT_AND_SPACE_RE = re.compile(
     r"[\s,，。．·、；;：:！!？?\"'‘’“”（）()【】\[\]{}<>《》¥￥$€\-—_|/\\]+"
+)
+_CJK_OR_PUNCT_CLASS = (
+    r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef,，。．·、；;：:！!？?（）()【】\[\]《》¥￥%]"
+)
+_CJK_ADJACENT_SPACE_RE = re.compile(
+    rf"(?<={_CJK_OR_PUNCT_CLASS})\s+|\s+(?={_CJK_OR_PUNCT_CLASS})"
+)
+_SOURCE_FISCAL_PERIOD_RE = re.compile(
+    r"(?:"
+    r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]?"
+    r"|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"
+    r"|\d{4}\s*(?:年半年度末|年半年度|年中报末|年中报|年上半年末|年上半年|年中期|"
+    r"年下半年|上半年末|上半年|半年度末|半年度|下半年)"
+    r"|\d{4}\s*年?\s*第?\s*[1-4一二三四壹贰叁肆]\s*季度?"
+    r"|\d{4}\s*[-_/]?\s*(?:Q[1-4]|H[12]|FY)"
+    r"|FY[-_/]?\d{4}"
+    r"|\d{4}\s*年\s*\d{1,2}\s*月"
+    r"|\d{4}\s*(?:年年度|年度|年报|年末|年底|年期末|年)"
+    r")",
+    re.IGNORECASE,
 )
 _DIGIT_GROUP_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _COMPOSITE_LABEL_FIELDS = frozenset({"entity_name", "metric_name"})
@@ -69,9 +90,32 @@ class RecordGateResult(BaseModel):
 
 
 def _normalize_for_grounding(text: str) -> str:
-    """轻度归一化空白与全半角字符，仅用于原文锚定比对。"""
+    """轻度归一化空白（含中文字与标点邻接空格）与全半角字符，仅用于原文锚定比对。"""
     nfkc = unicodedata.normalize("NFKC", text)
-    return re.sub(r"\s+", " ", nfkc).strip()
+    collapsed = re.sub(r"\s+", " ", nfkc).strip()
+    return _CJK_ADJACENT_SPACE_RE.sub("", collapsed)
+
+
+def _is_fiscal_period_anchored(raw_value: str, combined_source: str) -> bool:
+    """
+    针对 fiscal_period 字段的确定性同义期间锚定校验：
+    允许原文表头“2024年”与抽取“2024年度/2024年末/2024年12月31日”在标准化期间完全一致时放行，
+    但严禁跨期间混同（例如“2024年6月30日”仅归一化为 2024-H1，不会匹配 2024-FY）。
+    """
+    try:
+        target_period = normalize_fiscal_period(raw_value)
+    except ValueError:
+        return False
+
+    norm_source = unicodedata.normalize("NFKC", combined_source)
+    for match in _SOURCE_FISCAL_PERIOD_RE.finditer(norm_source):
+        candidate = match.group(0)
+        try:
+            if normalize_fiscal_period(candidate) == target_period:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _compact_for_anchor(text: str) -> str:
@@ -144,26 +188,29 @@ def _is_composite_label_anchored(
 
 def _contains_numeric_token(source_no_commas: str, token: str) -> bool:
     """数字边界匹配：阻止 464511 作为 2464511024.69 的子串蒙混过关，
-    同时兼容 1000 与 1000.00 的末尾零等价写法。
+    同时兼容 1000 与 1000.00 的末尾零等价写法，以及序号/句末点号（如 1.预付款、2.尾款）。
     """
+    left_bound = r"(?<!\d)(?<!\d\.)"
+    right_bound = r"(?!\d)(?!\.\d)"
     if "." in token:
-        if re.search(
-            r"(?<![\d.])" + re.escape(token) + r"0*(?![\d.])", source_no_commas
-        ) is not None:
+        if (
+            re.search(left_bound + re.escape(token) + r"0*" + right_bound, source_no_commas)
+            is not None
+        ):
             return True
         stripped = token.rstrip("0").rstrip(".")
         if stripped and stripped != token:
             if "." in stripped:
                 return (
                     re.search(
-                        r"(?<![\d.])" + re.escape(stripped) + r"0*(?![\d.])",
+                        left_bound + re.escape(stripped) + r"0*" + right_bound,
                         source_no_commas,
                     )
                     is not None
                 )
             return (
                 re.search(
-                    r"(?<![\d.])" + re.escape(stripped) + r"(?:\.0+)?(?![\d.])",
+                    left_bound + re.escape(stripped) + r"(?:\.0+)?" + right_bound,
                     source_no_commas,
                 )
                 is not None
@@ -172,7 +219,7 @@ def _contains_numeric_token(source_no_commas: str, token: str) -> bool:
 
     return (
         re.search(
-            r"(?<![\d.])" + re.escape(token) + r"(?:\.0+)?(?![\d.])",
+            left_bound + re.escape(token) + r"(?:\.0+)?" + right_bound,
             source_no_commas,
         )
         is not None
@@ -214,7 +261,11 @@ def _is_raw_value_anchored(
     if compact_raw in compact_quote or compact_raw in compact_source:
         return True
 
-    # 3. 仅针对非数值标签字段 entity_name / metric_name 的组合核心词校验
+    # 3. 针对会计期间字段的确定性同义期间锚定（如 2024年 <-> 2024年度 / 2024年末）
+    if field_name == "fiscal_period" and _is_fiscal_period_anchored(raw_value, combined_source):
+        return True
+
+    # 4. 仅针对非数值标签字段 entity_name / metric_name 的组合核心词校验
     if (
         not raw_nums
         and field_name in _COMPOSITE_LABEL_FIELDS
@@ -222,8 +273,9 @@ def _is_raw_value_anchored(
     ):
         return True
 
-    # 4. 对于较长的非纯数字条款文本，允许极高相似度容忍轻微标点/OCR 单字差异
-    if not raw_nums and len(compact_raw) >= 12:
+    # 5. 对于较长的条款文本（或不含数字的描述文本），在 Step 1 已通过全部数字严格核验的前提下，
+    # 允许极高相似度容忍轻微标点/空格/条款序号差异（如付款条款 payment_terms）
+    if len(compact_raw) >= 12 and (not raw_nums or field_name == "payment_terms"):
         score_q = fuzz.partial_ratio(compact_raw, compact_quote) if compact_quote else 0.0
         score_s = fuzz.partial_ratio(compact_raw, compact_source) if compact_source else 0.0
         if max(score_q, score_s) >= 90.0:
@@ -412,10 +464,34 @@ class ThreeTierGatekeeper:
 
             # 双重防造假：即使 evidence_quote 存在，raw_value 也必须在摘录或来源块原文中锚定
             full_doc_text = "\n".join(c.content for c in all_chunks)
+            anchor_source = source_text_for_anchor
+            if (
+                field_name == "payment_terms"
+                and anchored.source_chunk_valid
+                and anchored.source_chunk_index is not None
+                and anchored.raw_value.strip()
+                and not _is_raw_value_anchored(
+                    anchored.raw_value,
+                    anchored.evidence_quote,
+                    anchor_source,
+                    field_name=field_name,
+                    full_doc_text=full_doc_text,
+                )
+            ):
+                # 长付款条款常跨相邻切片截断：保守拼接紧邻前后切片（±1）复核，
+                # 仍保持全数字严格边界校验
+                adj_parts = [
+                    c.content
+                    for c in all_chunks
+                    if abs(c.chunk_index - anchored.source_chunk_index) <= 1
+                ]
+                if adj_parts:
+                    anchor_source = "\n".join(adj_parts)
+
             if anchored.raw_value.strip() and not _is_raw_value_anchored(
                 anchored.raw_value,
                 anchored.evidence_quote,
-                source_text_for_anchor,
+                anchor_source,
                 field_name=field_name,
                 full_doc_text=full_doc_text,
             ):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from app.config import Settings, get_settings
@@ -14,7 +15,34 @@ from app.schemas.extraction import (
     LLMReportExtractionOutput,
     TokenUsage,
 )
+from app.services.cleaning.registry import normalize_fiscal_period
 from app.services.extraction.llm_client import StructuredLLMClient
+
+_METRIC_UNIT_PAREN_RE = re.compile(
+    r"[（(]\s*(?:人民币|港元|美元|CNY|RMB|USD)?\s*(?:亿元|万元|千元|元/股|元|%)\s*[）)]$"
+)
+
+
+def _normalize_match_text(value: str | None) -> str:
+    return re.sub(r"\s+", "", (value or "").strip()).lower()
+
+
+def _normalize_metric_name_key(value: str | None) -> str:
+    cleaned = _normalize_match_text(value)
+    return _METRIC_UNIT_PAREN_RE.sub("", cleaned).strip()
+
+
+def _normalize_period_key(value: str | None) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    try:
+        normalized = normalize_fiscal_period(raw)
+        if normalized:
+            return normalized.strip().lower()
+    except ValueError:
+        pass
+    return _normalize_match_text(raw)
 
 _CONTRACT_PRIORITY_KEYWORDS: tuple[str, ...] = (
     "合同编号",
@@ -293,9 +321,8 @@ class StructuredExtractor:
         chunk_map = {c.chunk_index: c for c in chunks}
         alias_lookup = _build_alias_lookup(field_aliases or {})
         dual_targets = set(dual_sample_fields or [])
-        should_dual_sample = bool(dual_targets) and (
-            is_scanned or self._settings.extraction_force_dual_sample
-        )
+        force_dual_sample = bool(dual_targets) and self._settings.extraction_force_dual_sample
+        doc_has_ocr_chunks = any(c.chunk_type == "ocr_block" for c in chunks)
 
         total_usage = TokenUsage()
         total_latency_ms = 0
@@ -314,6 +341,13 @@ class StructuredExtractor:
             total_latency_ms += first_call.latency_ms
 
             anchored_fields = _anchor_fields(first_call.data.fields, chunk_map)
+            # 仅当强制开启双采样，或抽取来源块实际包含 OCR 切片（纯电子页不因封面/插图页被误触发）
+            contract_uses_ocr = (
+                any(f.source_chunk_type == "ocr_block" for f in anchored_fields)
+                if doc_has_ocr_chunks
+                else is_scanned
+            )
+            should_dual_sample = bool(dual_targets) and (force_dual_sample or contract_uses_ocr)
 
             if should_dual_sample:
                 dual_template = load_prompt_template(
@@ -369,6 +403,23 @@ class StructuredExtractor:
             for rec in first_call.data.metrics
         ]
 
+        # 按记录判定哪些指标实际来源于 OCR 切片；电子年报若仅封面/插图触发 OCR，
+        # 电子财务主表记录不触发无意义双采样，彻底消除全篇误报风暴。
+        bundle_needs_dual: list[bool] = []
+        for bundle in record_bundles:
+            if force_dual_sample:
+                bundle_needs_dual.append(True)
+            elif not dual_targets or not is_scanned:
+                bundle_needs_dual.append(False)
+            elif doc_has_ocr_chunks:
+                bundle_needs_dual.append(
+                    any(f.source_chunk_type == "ocr_block" for f in bundle.fields)
+                )
+            else:
+                bundle_needs_dual.append(True)
+
+        should_dual_sample = any(bundle_needs_dual)
+
         if should_dual_sample and record_bundles:
             dual_template = load_prompt_template(
                 self._settings.prompts_dir, self._settings.report_dual_sample_prompt_file
@@ -385,35 +436,50 @@ class StructuredExtractor:
             total_usage = total_usage.add(second_call.token_usage)
             total_latency_ms += second_call.latency_ms
 
-            # 按 (entity_name, fiscal_period, metric_name) 或 metric_name 建立二次采样索引
-            second_by_key: dict[tuple[str, str, str], dict[str, str]] = {}
-            second_by_metric: dict[str, dict[str, str]] = {}
+            # 多级确定性对齐索引：
+            # 1) (norm_entity, norm_period, norm_metric)
+            # 2) (norm_metric, norm_period)
+            # 3) 唯一 norm_metric（避免跨会计期间错配）
+            second_by_full: dict[tuple[str, str, str], dict[str, str]] = {}
+            second_by_metric_period: dict[tuple[str, str], dict[str, str]] = {}
+            second_by_metric_list: dict[str, list[dict[str, str]]] = {}
+
             for rec in second_call.data.metrics:
                 rec_map: dict[str, str] = {}
                 for item in rec.fields:
                     canonical = _canonicalize_key(item.raw_key, alias_lookup)
                     rec_map[canonical] = item.raw_value
-                composite = (
-                    rec_map.get("entity_name", "").strip(),
-                    rec_map.get("fiscal_period", "").strip(),
-                    rec_map.get("metric_name", "").strip(),
-                )
-                second_by_key[composite] = rec_map
-                metric_only = composite[2]
-                if metric_only and metric_only not in second_by_metric:
-                    second_by_metric[metric_only] = rec_map
+                norm_entity = _normalize_match_text(rec_map.get("entity_name"))
+                norm_period = _normalize_period_key(rec_map.get("fiscal_period"))
+                norm_metric = _normalize_metric_name_key(rec_map.get("metric_name"))
 
-            for bundle in record_bundles:
+                if norm_metric:
+                    second_by_full[(norm_entity, norm_period, norm_metric)] = rec_map
+                    if norm_period:
+                        second_by_metric_period.setdefault(
+                            (norm_metric, norm_period), rec_map
+                        )
+                    second_by_metric_list.setdefault(norm_metric, []).append(rec_map)
+
+            for bundle, needs_dual in zip(record_bundles, bundle_needs_dual, strict=True):
+                if not needs_dual:
+                    continue
                 rec_map = {
                     _canonicalize_key(f.raw_key, alias_lookup): f.raw_value
                     for f in bundle.fields
                 }
-                composite = (
-                    rec_map.get("entity_name", "").strip(),
-                    rec_map.get("fiscal_period", "").strip(),
-                    rec_map.get("metric_name", "").strip(),
-                )
-                matched_second = second_by_key.get(composite) or second_by_metric.get(composite[2])
+                norm_entity = _normalize_match_text(rec_map.get("entity_name"))
+                norm_period = _normalize_period_key(rec_map.get("fiscal_period"))
+                norm_metric = _normalize_metric_name_key(rec_map.get("metric_name"))
+
+                matched_second = second_by_full.get((norm_entity, norm_period, norm_metric))
+                if matched_second is None and norm_metric and norm_period:
+                    matched_second = second_by_metric_period.get((norm_metric, norm_period))
+                if matched_second is None and norm_metric:
+                    candidates = second_by_metric_list.get(norm_metric, [])
+                    if len(candidates) == 1:
+                        matched_second = candidates[0]
+
                 for field in bundle.fields:
                     canonical = _canonicalize_key(field.raw_key, alias_lookup)
                     if canonical in dual_targets:

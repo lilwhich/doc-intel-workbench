@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -15,7 +16,11 @@ from app.errors import AppError
 from app.schemas.chat import ChatRequest, ChatResponse, CitationsSummary, RefusalLayer, RouteType
 from app.schemas.extraction import TokenUsage
 from app.services.extraction.extractor import load_prompt_template
-from app.services.retrieval.citation_verifier import CitationVerifier, is_layer2_unanswerable
+from app.services.retrieval.citation_verifier import (
+    CitationVerifier,
+    is_layer2_unanswerable,
+    strip_unanswerable_prefix,
+)
 from app.services.retrieval.clients import ChatGenerationProvider
 from app.services.retrieval.hybrid_retriever import HybridRetriever, RetrievedEvidence
 
@@ -24,6 +29,61 @@ logger = logging.getLogger(__name__)
 LAYER1_REFUSAL_MESSAGE = (
     "根据当前已索引的知识库文档，未检索到足以支撑回答该问题的可靠依据，无法提供准确答复。"
 )
+_UNANSWERABLE_MARKER_UPPER = "[UNANSWERABLE]"
+_LEADING_SEP_RE = re.compile(r"^[\s:：\-—]+")
+
+
+class _UnanswerableStreamFilter:
+    """流式输出前缀过滤器：正常回答零延迟透传，仅在首段匹配 [UNANSWERABLE] 时剥离内部标记。"""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._resolved = False
+        self.detected_prefix = False
+
+    def feed(self, delta: str) -> str:
+        if not delta:
+            return ""
+        if self._resolved:
+            return delta
+        self._buf += delta
+        lstripped = self._buf.lstrip()
+        if not lstripped:
+            return ""
+        upper = lstripped.upper()
+        if len(upper) < len(_UNANSWERABLE_MARKER_UPPER):
+            if _UNANSWERABLE_MARKER_UPPER.startswith(upper):
+                return ""
+            self._resolved = True
+            out = self._buf
+            self._buf = ""
+            return out
+        if not upper.startswith(_UNANSWERABLE_MARKER_UPPER):
+            self._resolved = True
+            out = self._buf
+            self._buf = ""
+            return out
+        self.detected_prefix = True
+        remainder = lstripped[len(_UNANSWERABLE_MARKER_UPPER) :]
+        cleaned = _LEADING_SEP_RE.sub("", remainder)
+        if not cleaned:
+            return ""
+        self._resolved = True
+        self._buf = ""
+        return cleaned
+
+    def finish(self) -> str:
+        if self._resolved:
+            return ""
+        self._resolved = True
+        if self.detected_prefix or is_layer2_unanswerable(self._buf):
+            self.detected_prefix = True
+            out = strip_unanswerable_prefix(self._buf)
+            self._buf = ""
+            return out
+        out = self._buf
+        self._buf = ""
+        return out
 
 
 def format_sse_event(event: str, data: dict[str, Any]) -> str:
@@ -145,6 +205,7 @@ class RAGService:
                     is_refused = True
                     refusal_layer = "LAYER2_LLM_ABSTAIN"
                     route_type = "REFUSED"
+                    answer_text = strip_unanswerable_prefix(answer_text)
                 else:
                     is_refused = False
                     refusal_layer = None
@@ -293,28 +354,39 @@ class RAGService:
 
             chunks_text: list[str] = []
             ttft_ms: int | None = None
+            prefix_filter = _UnanswerableStreamFilter()
             async for event in self._chat_client.stream_text(prompt=prompt, temperature=0.0):
                 if event.token_usage is not None:
                     token_usage = event.token_usage
                 if event.delta:
-                    if ttft_ms is None:
-                        ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
                     chunks_text.append(event.delta)
-                    yield format_sse_event("delta", {"content": event.delta})
+                    visible_delta = prefix_filter.feed(event.delta)
+                    if visible_delta:
+                        if ttft_ms is None:
+                            ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+                        yield format_sse_event("delta", {"content": visible_delta})
 
-            answer_text = "".join(chunks_text).strip()
+            trailing_delta = prefix_filter.finish()
+            if trailing_delta:
+                if ttft_ms is None:
+                    ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+                yield format_sse_event("delta", {"content": trailing_delta})
+
+            raw_answer_text = "".join(chunks_text).strip()
             if ttft_ms is None:
                 ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
 
             yield format_sse_event("stage", {"stage": "verifying"})
-            if is_layer2_unanswerable(answer_text):
+            if prefix_filter.detected_prefix or is_layer2_unanswerable(raw_answer_text):
                 is_refused = True
                 refusal_layer: RefusalLayer | None = "LAYER2_LLM_ABSTAIN"
                 route_type: RouteType = "REFUSED"
+                answer_text = strip_unanswerable_prefix(raw_answer_text)
             else:
                 is_refused = False
                 refusal_layer = None
                 route_type = "RAG_ONLY"
+                answer_text = raw_answer_text
 
             summary = self._verifier.verify(
                 answer_text=answer_text,

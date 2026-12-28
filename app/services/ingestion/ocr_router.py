@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import logging
 from collections.abc import Callable
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Protocol
@@ -14,6 +15,8 @@ from pydantic import BaseModel, Field
 from app.config import Settings
 from app.errors import OCRProviderError
 from app.schemas.parsing import BBox, full_page_bbox, normalize_bbox
+
+logger = logging.getLogger(__name__)
 
 
 class OCRBlockResult(BaseModel):
@@ -60,7 +63,9 @@ class GeminiOCRProvider:
 
     _PROMPT = (
         "请准确识别图像中的全部中文、英文、数字与表格内容。"
-        "若存在表格请使用标准 Markdown 表格输出，不要编造未出现的文字，直接输出正文内容。"
+        "若存在表格请使用标准 Markdown 表格输出，"
+        "请准确区分合同中的甲/乙/丙方、形近字与勾选框（□/☑），"
+        "不要编造未出现的文字，直接输出正文内容。"
     )
 
     def __init__(
@@ -240,4 +245,11 @@ def create_ocr_provider(settings: Settings) -> OCRProvider:
         )
     if provider_name == "rapidocr":
         return RapidOCRProvider()
+    if settings.gemini_api_key.strip():
+        logger.warning(
+            "GEMINI_API_KEY is configured while OCR_PROVIDER=%r; falling back to "
+            "StubOCRProvider (scanned PDF pages will produce placeholder text). "
+            "Set OCR_PROVIDER=gemini or rapidocr for real OCR.",
+            settings.ocr_provider,
+        )
     return StubOCRProvider()

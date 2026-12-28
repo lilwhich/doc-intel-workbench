@@ -78,6 +78,8 @@ def _infer_context_unit_for_bundle(
         return None
     if raw_amount_has_scale_unit(metric_value_field.raw_value):
         return None
+    if str(metric_value_field.raw_value).strip().endswith(("%", "％")):
+        return None
     if any(h in metric_name_val for h in _NON_MONETARY_METRIC_HINTS):
         return None
 
@@ -131,6 +133,7 @@ def _clean_financial_bundle_with_context(
     has_unit_field = False
     unit_idx: int | None = None
     unit_raw_val: str | None = None
+    metric_val_is_percent = False
 
     for f in bundle.fields:
         canonical = engine.resolve_field_name(f.raw_key)
@@ -146,7 +149,19 @@ def _clean_financial_bundle_with_context(
             has_unit_field = True
             unit_idx = len(raw_inputs)
             unit_raw_val = val
+        elif canonical == "metric_value" and val and str(val).strip().endswith(("%", "％")):
+            metric_val_is_percent = True
         raw_inputs.append(RawFieldInput(raw_key=f.raw_key, raw_value=val))
+
+    if metric_val_is_percent and (not has_unit_field or not (unit_raw_val or "").strip()):
+        if unit_idx is not None:
+            raw_inputs[unit_idx] = RawFieldInput(
+                raw_key=raw_inputs[unit_idx].raw_key,
+                raw_value="%",
+            )
+        else:
+            raw_inputs.append(RawFieldInput(raw_key="metric_unit", raw_value="%"))
+        lineage_notes.setdefault("metric_unit", []).append("context_unit:inferred_percent")
 
     ctx_unit = _infer_context_unit_for_bundle(bundle.fields, engine, chunks_by_idx)
     if ctx_unit is not None:
@@ -317,7 +332,7 @@ class ExtractionPipeline:
             await self._mark_failed(doc_id, safe_msg)
             return
 
-        if final_doc_status == "EXTRACTED":
+        if final_doc_status in {"EXTRACTED", "NEEDS_REVIEW"}:
             await self._trigger_post_extract_hook(doc_id)
 
     async def _trigger_post_extract_hook(self, doc_id: uuid.UUID) -> None:

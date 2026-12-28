@@ -16,6 +16,10 @@ from app.services.retrieval.hybrid_retriever import RetrievedEvidence
 _CITE_GROUP_RE = re.compile(r"\[(\s*C\d+(?:\s*[,，]\s*C\d+)*\s*)\]", re.IGNORECASE)
 _SINGLE_CITE_RE = re.compile(r"C(\d+)", re.IGNORECASE)
 _UNANSWERABLE_PREFIX_RE = re.compile(r"^\s*\[UNANSWERABLE\]", re.IGNORECASE)
+_UNANSWERABLE_STRIP_RE = re.compile(r"^\s*\[UNANSWERABLE\][\s:：\-—]*", re.IGNORECASE)
+_LAYER2_EMPTY_REFUSAL_FALLBACK = (
+    "根据当前已索引的知识库文档，未找到足以支撑回答该问题的依据，无法提供准确答复。"
+)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；\n])")
 _PIPE_OR_SPACE_RE = re.compile(r"[|\t\r\n]+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
@@ -30,14 +34,14 @@ _CODE_TOKEN_RE = re.compile(
 _CLAUSE_REF_RE = re.compile(r"(?:条款|第)\s*(\d+(?:\.\d+)+)\s*条?")
 _LEADING_LIST_MARKER_RE = re.compile(r"^\s*(?:\d+[.、)）]|[（(]\d+[)）])\s*")
 _NUMERIC_LITERAL_RE = re.compile(
-    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)(?:\s*(亿元|万元|亿|万|元))?"
+    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)(?:\s*(亿元|万元|千元|亿|万|元))?"
 )
 _CN_PERCENT_RE = re.compile(r"百分之([零一二两三四五六七八九十百千点]+)")
 _CN_PERMILLE_RE = re.compile(r"千分之([零一二两三四五六七八九十百千点]+)")
 _CN_NUMERIC_RE = re.compile(
-    r"(?<![一二两三四五六七八九十百千零第])"
+    r"(?<![0-9一二两三四五六七八九十百千零第])"
     r"([零一二两三四五六七八九十百千]+(?:点[零一二三四五六七八九]+)?)"
-    r"\s*(亿元|万元|亿|万|元|年(?!度|内|初|底|末|中|报|份|来)|个月|天|日|晚|小时|倍|成|折)"
+    r"\s*(亿元|万元|千元|亿|万|元|年(?!度|内|初|底|末|中|报|份|来)|个月|天|日|晚|小时|倍|成|折)"
 )
 _NEG_DIR_RE = re.compile(
     r"(?:下降|减少|降低|下滑|下跌|缩减|萎缩|亏损|负增长|降幅|跌幅|净流出|负)(?:约|了|达|为|至)?\s*$"
@@ -50,11 +54,18 @@ _POS_DIR_ANY_RE = re.compile(r"上升|增加|增长|提高|上涨|扩大|盈利|
 _NON_MONETARY_SUFFIX_RE = re.compile(
     r"^(?:条|款|项|章|节|页|号|年|月|日|天|晚|小时|分钟|秒|份|个|家|人|名|次|倍|位|级|类)"
 )
+_TABLE_QIAN_CONTEXT_RE = re.compile(
+    r"(?:单位\s*[:：]\s*(?:人民币\s*)?千元|[（(]\s*(?:单位\s*[:：]\s*)?千元\s*[)）])"
+)
 _TABLE_WAN_CONTEXT_RE = re.compile(
     r"(?:单位\s*[:：]\s*(?:人民币\s*)?万元|[（(]\s*(?:单位\s*[:：]\s*)?万元\s*[)）])"
 )
 _TABLE_YI_CONTEXT_RE = re.compile(
     r"(?:单位\s*[:：]\s*(?:人民币\s*)?亿元|[（(]\s*(?:单位\s*[:：]\s*)?亿元\s*[)）])"
+)
+_ATTRIBUTION_LEADIN_RE = re.compile(
+    r"^(?:根据|依据|按照|参照|结合)(?:《[^》]{1,60}》|[^，,。；;：:]{1,40})"
+    r"(?:的规定|的约定|的要求|显示|披露|所述|中)?[，,：:]\s*"
 )
 _PURE_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\d+\.\d+)$")
 _PURE_PERCENT_STR_RE = re.compile(r"^([+-]?)(\d+(?:\.\d+)?)%$")
@@ -91,6 +102,12 @@ _STOP_TOKENS = frozenset(
 
 def is_layer2_unanswerable(answer_text: str) -> bool:
     return bool(_UNANSWERABLE_PREFIX_RE.match(answer_text or ""))
+
+
+def strip_unanswerable_prefix(answer_text: str) -> str:
+    """剥离 Layer 2 拒答内部标记 [UNANSWERABLE]，避免向终端用户透出协议前缀。"""
+    stripped = _UNANSWERABLE_STRIP_RE.sub("", answer_text or "", count=1).strip()
+    return stripped or _LAYER2_EMPTY_REFUSAL_FALLBACK
 
 
 def _normalize_text(text: str) -> str:
@@ -130,11 +147,12 @@ _UNIT_FACTOR: dict[str, Decimal] = {
     "亿": Decimal("100000000"),
     "万元": Decimal("10000"),
     "万": Decimal("10000"),
+    "千元": Decimal("1000"),
     "元": Decimal("1"),
     "%": Decimal("0.01"),
 }
 _SOURCE_NUMBER_RE = re.compile(
-    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:\.\d+)?)\s*(亿元|万元|亿|万|元|%)?"
+    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:\.\d+)?)\s*(亿元|万元|千元|亿|万|元|%)?"
 )
 
 _CN_DIGITS: dict[str, int] = {
@@ -285,16 +303,25 @@ def _within(base: Decimal, tol: Decimal, candidates: Iterable[Decimal]) -> bool:
     return False
 
 
-def _source_base_values(norm_source: str) -> list[Decimal]:
+def _source_base_values(
+    norm_source: str,
+    *,
+    same_page_unit_context: str = "",
+) -> list[Decimal]:
     """
     原文带符号数值全集（严格区分金额/百分比与条款号/日期/编码）：
     - 剔除日期与字母数字编码中的碎片数字；
     - 忽略“第12条”等条款/序号/日期后缀，杜绝“万元”上下文污染块内条款号；
-    - 仅当原文存在表级单位声明（如“单位：万元”/“（万元）”）时，才对无单位纯数值补充倍率；
+    - 仅当原文或同页已引用表头块存在表级单位声明（如“单位：千元/万元/亿元”）时，
+      才对无单位纯数值补充倍率；
     - 保留显式正负号与紧邻涨跌方向词符号。
     """
-    has_table_wan = bool(_TABLE_WAN_CONTEXT_RE.search(norm_source))
-    has_table_yi = bool(_TABLE_YI_CONTEXT_RE.search(norm_source))
+    unit_haystack = (
+        f"{norm_source}\n{same_page_unit_context}" if same_page_unit_context else norm_source
+    )
+    has_table_qian = bool(_TABLE_QIAN_CONTEXT_RE.search(unit_haystack))
+    has_table_wan = bool(_TABLE_WAN_CONTEXT_RE.search(unit_haystack))
+    has_table_yi = bool(_TABLE_YI_CONTEXT_RE.search(unit_haystack))
     # 用等长空格掩码日期与编号，保留字符偏移以便检查上下文方向词
     masked = _ISO_DATE_RE.sub(lambda m: " " * len(m.group(0)), norm_source)
     masked = _CN_DATE_RE.sub(lambda m: " " * len(m.group(0)), masked)
@@ -319,9 +346,11 @@ def _source_base_values(norm_source: str) -> list[Decimal]:
             continue
 
         values.append(signed_dec)
-        # 仅表级单位声明才为无单位纯金额列补充万元/亿元倍率，且不误放大 4 位年份
+        # 仅表级单位声明才为无单位纯金额列补充千元/万元/亿元倍率，且不误放大 4 位年份
         is_plain_year = "." not in m.group(2) and re.fullmatch(r"(?:19|20)\d{2}", m.group(2))
         if not is_plain_year:
+            if has_table_qian:
+                values.append(signed_dec * Decimal(1000))
             if has_table_wan:
                 values.append(signed_dec * Decimal(10000))
             if has_table_yi:
@@ -368,12 +397,12 @@ def _contains_number(
         if forbid_non_ratio_units:
             if prev_char == "第" or _NON_MONETARY_SUFFIX_RE.match(tail):
                 continue
-            if tail.startswith(("亿元", "万元", "亿", "万", "元", "%")):
+            if tail.startswith(("亿元", "万元", "千元", "亿", "万", "元", "%")):
                 continue
         if forbid_non_currency_units:
             if prev_char == "第" or _NON_MONETARY_SUFFIX_RE.match(tail):
                 continue
-            if tail.startswith(("亿元", "万元", "亿", "万", "%")):
+            if tail.startswith(("亿元", "万元", "千元", "亿", "万", "%")):
                 continue
         return True
     return False
@@ -412,6 +441,15 @@ def _number_matches_source(
                     return True
         return False
 
+    if unit == "千元":
+        for form in base_forms:
+            pattern = r"(?<![\d.])([+-])?" + re.escape(form) + r"千元"
+            for m in re.finditer(pattern, compact_source):
+                src_sign, _ = _infer_sign_from_context(compact_source, m.start(), m.group(1))
+                if src_sign == claim_sign:
+                    return True
+        return False
+
     if unit == "元":
         for form in base_forms:
             if _contains_number(
@@ -435,6 +473,7 @@ def _check_numeric_anchoring(
     combined_raw_content: str,
     *,
     metadata_year_text: str = "",
+    same_page_unit_context: str = "",
     tool_numbers: list[Decimal] | None = None,
     tool_codes: set[str] | None = None,
 ) -> tuple[bool, str | None]:
@@ -448,7 +487,9 @@ def _check_numeric_anchoring(
     norm_source = _normalize_source_for_numeric_check(combined_raw_content)
     compact_source = re.sub(r"\s+", "", norm_source)
     compact_meta = re.sub(r"\s+", "", unicodedata.normalize("NFKC", metadata_year_text))
-    source_values = _source_base_values(norm_source)
+    source_values = _source_base_values(
+        norm_source, same_page_unit_context=same_page_unit_context
+    )
     tool_vals = tool_numbers or []
     tool_code_set = tool_codes or set()
 
@@ -572,6 +613,12 @@ def _check_numeric_anchoring(
         return False, f"中文千分比 {phrase} 未在引用原文中锚定"
 
     for cn_num in _CN_NUMERIC_RE.finditer(norm_claim):
+        # 跳过独立计量单位词（如“单位为千元”或带空格的“77,559,066 千元”），
+        # 阿拉伯数字金额本身已由步骤 5（_NUMERIC_LITERAL_RE）严格核验
+        if cn_num.group(1) in {"千", "百"} and cn_num.group(2) == "元":
+            continue
+        if re.search(r"\d\s*$", norm_claim[: cn_num.start()]):
+            continue
         phrase = re.sub(r"\s+", "", cn_num.group(0))
         if phrase in compact_source:
             continue
@@ -642,20 +689,11 @@ def _check_numeric_anchoring(
     return True, None
 
 
-def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> float:
-    """
-    仅针对原始 content（不含 context_prefix）计算句级词面锚定分（0.000 - 1.000）。
-    结合 rapidfuzz partial_ratio 与实义分词覆盖率，兼顾正文原句与 Markdown 表格回答。
-    """
-    norm_claim = _normalize_text(claim_sentence)
-    norm_source = _normalize_text(raw_content)
+def _score_claim_against_source(norm_claim: str, norm_source: str) -> float:
     if not norm_claim or not norm_source:
         return 0.0
-
-    # 1. rapidfuzz 原文片段模糊匹配
     partial = fuzz.partial_ratio(norm_claim, norm_source) / 100.0
 
-    # 2. 实义词/数字覆盖率（针对表格转自然语言句子，剔除常见虚词避免误抬高）
     norm_source_no_comma = _normalize_source_for_numeric_check(norm_source).lower()
     norm_claim_no_comma = _normalize_source_for_numeric_check(norm_claim).lower()
 
@@ -678,6 +716,28 @@ def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> 
             coverage = matched_weight / total_weight
 
     return round(min(1.0, max(partial, coverage)), 4)
+
+
+def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> float:
+    """
+    仅针对原始 content（不含 context_prefix）计算句级词面锚定分（0.000 - 1.000）。
+    结合 rapidfuzz partial_ratio 与实义分词覆盖率，兼顾正文原句与 Markdown 表格回答；
+    当答句包含“根据《文档名》的规定，”等长导语前缀时，同时核验剥离导语后的核心陈述分。
+    """
+    norm_claim = _normalize_text(claim_sentence)
+    norm_source = _normalize_text(raw_content)
+    if not norm_claim or not norm_source:
+        return 0.0
+
+    best = _score_claim_against_source(norm_claim, norm_source)
+    stripped_core = _ATTRIBUTION_LEADIN_RE.sub("", norm_claim).strip()
+    if (
+        stripped_core
+        and stripped_core != norm_claim
+        and len(re.sub(r"\s+", "", stripped_core)) >= 8
+    ):
+        best = max(best, _score_claim_against_source(stripped_core, norm_source))
+    return best
 
 
 def _extract_best_quote(raw_content: str, max_len: int = 160) -> str:
@@ -724,6 +784,17 @@ class CitationVerifier:
         evidence_map = {ev.cite_key.upper(): ev for ev in evidences}
         raw_sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(answer_text) if s.strip()]
 
+        # 汇总同回答中同文档同页的已召回证据表头单位声明（如“单位：千元/万元/亿元”），
+        # 仅用于同页相邻表格块继承表级单位，严禁跨文档或跨页外溢。
+        page_unit_context: dict[tuple[object, int], list[str]] = {}
+        for ev in evidences:
+            if (
+                _TABLE_QIAN_CONTEXT_RE.search(ev.content)
+                or _TABLE_WAN_CONTEXT_RE.search(ev.content)
+                or _TABLE_YI_CONTEXT_RE.search(ev.content)
+            ):
+                page_unit_context.setdefault((ev.doc_id, int(ev.page_num)), []).append(ev.content)
+
         # 先执行句级逐条核验，再按 cite_key 聚合去重返回前端，并在 summary 中保留句级原始计数
         raw_items: list[CitationItem] = []
         seen_entries: set[tuple[str, str]] = set()
@@ -743,6 +814,12 @@ class CitationVerifier:
             combined_meta_year_text = "\n".join(
                 f"{ev.section_title} {ev.file_name}" for ev in valid_in_sentence
             )
+            same_page_units_parts: list[str] = []
+            for ev in valid_in_sentence:
+                same_page_units_parts.extend(
+                    page_unit_context.get((ev.doc_id, int(ev.page_num)), [])
+                )
+            same_page_unit_ctx = "\n".join(dict.fromkeys(same_page_units_parts))
 
             for key in dict.fromkeys(cite_keys):
                 dedup_sig = (key, claim_text)
@@ -774,6 +851,7 @@ class CitationVerifier:
                     claim_text,
                     combined_raw_content,
                     metadata_year_text=combined_meta_year_text,
+                    same_page_unit_context=same_page_unit_ctx,
                     tool_numbers=tool_numbers,
                     tool_codes=tool_codes,
                 )

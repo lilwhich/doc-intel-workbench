@@ -35,7 +35,11 @@ from app.services.agent.llm_tools_client import (
 )
 from app.services.agent.sql_tool import SafeSQLTool, SQLAttemptRecord
 from app.services.extraction.extractor import load_prompt_template
-from app.services.retrieval.citation_verifier import CitationVerifier, is_layer2_unanswerable
+from app.services.retrieval.citation_verifier import (
+    CitationVerifier,
+    is_layer2_unanswerable,
+    strip_unanswerable_prefix,
+)
 from app.services.retrieval.hybrid_retriever import HybridRetriever
 from app.services.retrieval.rag_service import (
     LAYER1_REFUSAL_MESSAGE,
@@ -622,13 +626,14 @@ class AgentRunner:
         # 1. 判断是否拒答
         if is_layer2_unanswerable(answer_text):
             refusal_layer: RefusalLayer | None = "LAYER2_LLM_ABSTAIN"
+            clean_answer = strip_unanswerable_prefix(answer_text)
             summary = self._verifier.verify(
-                answer_text=answer_text,
+                answer_text=clean_answer,
                 evidences=[],
                 is_refused=True,
                 refusal_layer=refusal_layer,
             )
-            return answer_text, "REFUSED", summary
+            return clean_answer, "REFUSED", summary
 
         if (
             state.doc_search_called

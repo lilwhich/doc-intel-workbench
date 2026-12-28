@@ -157,7 +157,7 @@ class ContractLedger(Base):
             name="ck_contract_ledger_tax_rate",
         ),
         CheckConstraint(
-            "review_status IN ('AUTO_APPROVED', 'PENDING_REVIEW', 'MANUALLY_APPROVED')",
+            "review_status IN ('AUTO_APPROVED', 'PENDING_REVIEW', 'MANUALLY_APPROVED', 'REJECTED')",
             name="ck_contract_ledger_review_status",
         ),
         CheckConstraint(
@@ -218,7 +218,7 @@ class FinancialMetricsLedger(Base):
             name="uq_financial_metrics_unique",
         ),
         CheckConstraint(
-            "review_status IN ('AUTO_APPROVED', 'PENDING_REVIEW', 'MANUALLY_APPROVED')",
+            "review_status IN ('AUTO_APPROVED', 'PENDING_REVIEW', 'MANUALLY_APPROVED', 'REJECTED')",
             name="ck_financial_metrics_review_status",
         ),
         Index(

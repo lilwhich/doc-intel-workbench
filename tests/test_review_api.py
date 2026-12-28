@@ -269,7 +269,7 @@ async def test_reject_review_writes_audit_and_converges_status(
             assert body["audit_log"]["after_value"] is None
             if idx == len(items) - 1:
                 assert body["document_status"] == "EXTRACTED"
-                assert body["ledger_review_status"] == "MANUALLY_APPROVED"
+                assert body["ledger_review_status"] == "REJECTED"
 
         audits = (await client.get(f"/api/v1/documents/{doc_id}/audits")).json()
         assert audits["total"] == len(items)

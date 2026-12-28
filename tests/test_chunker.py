@@ -113,6 +113,7 @@ def test_oversized_table_splits_by_row_with_repeated_header() -> None:
 
 
 def test_merged_text_chunks_preserve_all_pages_in_bbox() -> None:
+    """跨页正文严格按页封口，杜绝第二页正文被归到第一页导致引用页码偏移（PAGE_MISMATCH）。"""
     doc = ParsedDocument(
         file_type="pdf",
         page_count=2,
@@ -133,10 +134,12 @@ def test_merged_text_chunks_preserve_all_pages_in_bbox() -> None:
         ],
     )
     chunks = chunk_document(doc, "cross_page.pdf")
-    assert len(chunks) == 1
+    assert len(chunks) == 2
     assert chunks[0].page_num == 1
-    pages_in_bbox = {b.page for b in chunks[0].bbox}
-    assert pages_in_bbox == {1, 2}
+    assert {b.page for b in chunks[0].bbox} == {1}
+    assert chunks[1].page_num == 2
+    assert {b.page for b in chunks[1].bbox} == {2}
+    assert chunks[1].section_title == "第一章 总则"
 
 
 def test_sentence_overlap_preserves_decimal_numbers() -> None:

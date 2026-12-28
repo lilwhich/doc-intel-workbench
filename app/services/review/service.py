@@ -604,22 +604,35 @@ class ReviewService:
         )
         ledger_review_status = current_ledger_status
         if remaining_record_open == 0:
+            rejected_record_count = int(
+                (
+                    await session.execute(
+                        select(func.count(ReviewQueueItem.id)).where(
+                            ReviewQueueItem.record_id == review.record_id,
+                            ReviewQueueItem.status == "REJECTED",
+                        )
+                    )
+                ).scalar_one()
+            )
+            target_ledger_status = (
+                "REJECTED" if rejected_record_count > 0 else "MANUALLY_APPROVED"
+            )
             if review.target_table == "contract_ledger":
                 res = await session.execute(
                     update(ContractLedger)
                     .where(ContractLedger.id == review.record_id)
-                    .values(review_status="MANUALLY_APPROVED", updated_at=func.now())
+                    .values(review_status=target_ledger_status, updated_at=func.now())
                 )
                 if res.rowcount:
-                    ledger_review_status = "MANUALLY_APPROVED"
+                    ledger_review_status = target_ledger_status
             elif review.target_table == "financial_metrics_ledger":
                 res = await session.execute(
                     update(FinancialMetricsLedger)
                     .where(FinancialMetricsLedger.id == review.record_id)
-                    .values(review_status="MANUALLY_APPROVED")
+                    .values(review_status=target_ledger_status)
                 )
                 if res.rowcount:
-                    ledger_review_status = "MANUALLY_APPROVED"
+                    ledger_review_status = target_ledger_status
 
         remaining_doc_open = int(
             (

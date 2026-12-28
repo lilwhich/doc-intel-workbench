@@ -345,7 +345,8 @@ async def test_scanned_pdf_medium_seed42_closed_loop_ocr_tier3_review_hotsync_an
         ).scalar_one()
         assert approved_cnt == 0
 
-    # 2. 复核前检索完全隔离（Layer 1 拒答，0 LLM 调用）
+    # 2. 复核前：未复核记录严禁生成 structured_summary 且不入 v_approved_contracts，
+    #    但原始 OCR 正文切片已解耦建索引、可供非结构化问答检索
     retriever = HybridRetriever(
         index_manager=idx_mgr,
         embedding_provider=emb,
@@ -363,12 +364,9 @@ async def test_scanned_pdf_medium_seed42_closed_loop_ocr_tier3_review_hotsync_an
         chat_client=chat_stub,
         settings=settings,
     )
-    pre_resp = await rag.answer(
-        ChatRequest(question="合同 HT-SCAN-2026-01 金额是多少？", mode="rag")
-    )
-    assert pre_resp.is_refused is True
-    assert pre_resp.refusal_layer == "LAYER1_RERANK_GATE"
-    assert chat_stub.generate_calls == 0
+    pre_ret = await retriever.retrieve("合同 HT-SCAN-2026-01 付款条款")
+    assert pre_ret.layer1_refused is False
+    assert all(ev.chunk_type != "structured_summary" for ev in pre_ret.evidences)
 
     # 3. 人工复核 resolve -> 写审计日志 + 热同步回向量库与 BM25 -> 视图可见
     review_svc = ReviewService(

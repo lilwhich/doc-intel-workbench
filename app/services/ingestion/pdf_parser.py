@@ -14,6 +14,7 @@ PDF 分级解析器：
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import gc
 import math
 import re
@@ -28,12 +29,15 @@ import pymupdf as fitz
 from app.config import Settings, get_settings
 from app.errors import DocumentParseError, NotFoundError
 from app.schemas.parsing import BBox, ParsedBlock, ParsedDocument, full_page_bbox, normalize_bbox
-from app.services.ingestion.ocr_router import OCRProvider, StubOCRProvider
+from app.services.ingestion.ocr_router import OCRBlockResult, OCRProvider, StubOCRProvider
 from app.services.ingestion.office_parser import rows_to_markdown_table, sanitize_md_cell
 
 # 页眉/页脚窄带范围与孤立页码模式
 _TOP_MARGIN_Y1_MAX = 0.08
 _BOTTOM_MARGIN_Y0_MIN = 0.92
+_PAGE_NUMBER_BOTTOM_Y0_MIN = 0.87
+_INVISIBLE_TEXT_RENDER_MODE_RE = re.compile(rb"(?:^|[\s\r\n])3\s+Tr(?:$|[\s\r\n])")
+_INVISIBLE_OCR_IMAGE_COVERAGE_MIN = 0.70
 _PAGE_NUMBER_RE = re.compile(
     r"^(?:[-—–·\s]*\d{1,4}[-—–·\s]*|"
     r"第\s*\d{1,4}\s*页(?:\s*/\s*共\s*\d{1,4}\s*页)?|"
@@ -378,6 +382,57 @@ def _validate_pdf_file(file_path: Path) -> None:
         raise DocumentParseError("文件头无效，不是合法的 PDF 文档")
 
 
+def _has_invisible_ocr_text_layer(fitz_doc: fitz.Document, fitz_page: fitz.Page) -> bool:
+    """
+    检测扫描件内嵌隐藏 OCR 文字层（PDF 规范文本渲染模式 `3 Tr`，invisible text）：
+    典型扫描软件/政府采购平台生成的带章扫描 PDF 会叠加一层低质量不可见 OCR 文字，
+    若仅按字符数阈值放行将跳过多模态 OCR 并引入大面积乱码。
+    """
+    try:
+        content_xrefs = fitz_page.get_contents() or []
+        for xref in content_xrefs:
+            stream = fitz_doc.xref_stream(xref)
+            if stream and _INVISIBLE_TEXT_RENDER_MODE_RE.search(stream):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _drain_pending_ocr(
+    pending_ocr: dict[concurrent.futures.Future[list[OCRBlockResult]], tuple[int, int]],
+    blocks_by_page: list[list[ParsedBlock]],
+    *,
+    wait_all: bool,
+) -> None:
+    """回收已完成的 OCR 任务并按原页索引写入 blocks_by_page，异常时取消其余未完成任务。"""
+    if not pending_ocr:
+        return
+    return_when = (
+        concurrent.futures.ALL_COMPLETED if wait_all else concurrent.futures.FIRST_COMPLETED
+    )
+    done, _ = concurrent.futures.wait(list(pending_ocr.keys()), return_when=return_when)
+    for fut in done:
+        page_idx, page_num = pending_ocr.pop(fut)
+        ocr_results = fut.result()
+        page_blocks: list[ParsedBlock] = []
+        for item in ocr_results:
+            text = item.text.strip()
+            if not text:
+                continue
+            item_bboxes = item.bbox if item.bbox else [full_page_bbox(page_num)]
+            page_blocks.append(
+                ParsedBlock(
+                    block_type="ocr_block",
+                    content=text,
+                    page_num=page_num,
+                    bbox=item_bboxes,
+                    ocr_confidence=item.confidence,
+                )
+            )
+        blocks_by_page[page_idx] = page_blocks
+
+
 def _parse_pdf_in_worker(
     file_path: Path,
     *,
@@ -406,13 +461,17 @@ def _parse_pdf_in_worker(
         except Exception as exc:
             raise DocumentParseError("PDF 表格解析引擎无法打开该文档") from exc
 
-        blocks: list[ParsedBlock] = []
+        page_count = fitz_doc.page_count
+        blocks_by_page: list[list[ParsedBlock]] = [[] for _ in range(page_count)]
+        pending_ocr: dict[
+            concurrent.futures.Future[list[OCRBlockResult]], tuple[int, int]
+        ] = {}
+        ocr_concurrency = max(1, int(cfg.ocr_max_concurrency))
         doc_is_scanned = False
         # 追踪上一页最后一个块是否为表格及其表头行（用于保守跨页无表头续表继承）
         prev_page_last_table_header: list[str] | None = None
 
         try:
-            page_count = fitz_doc.page_count
             for page_idx in range(page_count):
                 page_num = page_idx + 1
                 fitz_page = fitz_doc.load_page(page_idx)
@@ -423,10 +482,14 @@ def _parse_pdf_in_worker(
                     effective_chars = len(re.sub(r"\s+", "", raw_text))
                     image_coverage = _compute_image_coverage_ratio(fitz_page)
 
+                    is_invisible_ocr_scan = (
+                        image_coverage >= _INVISIBLE_OCR_IMAGE_COVERAGE_MIN
+                        and _has_invisible_ocr_text_layer(fitz_doc, fitz_page)
+                    )
                     is_page_scanned = (
                         effective_chars < cfg.pdf_scanned_char_threshold
                         and image_coverage >= cfg.pdf_scanned_image_coverage_threshold
-                    )
+                    ) or is_invisible_ocr_scan
 
                     if is_page_scanned:
                         doc_is_scanned = True
@@ -437,21 +500,9 @@ def _parse_pdf_in_worker(
                             provider.recognize_page(png_bytes, page_num),
                             loop,
                         )
-                        ocr_results = ocr_future.result()
-                        for item in ocr_results:
-                            text = item.text.strip()
-                            if not text:
-                                continue
-                            item_bboxes = item.bbox if item.bbox else [full_page_bbox(page_num)]
-                            blocks.append(
-                                ParsedBlock(
-                                    block_type="ocr_block",
-                                    content=text,
-                                    page_num=page_num,
-                                    bbox=item_bboxes,
-                                    ocr_confidence=item.confidence,
-                                )
-                            )
+                        pending_ocr[ocr_future] = (page_idx, page_num)
+                        if len(pending_ocr) >= ocr_concurrency:
+                            _drain_pending_ocr(pending_ocr, blocks_by_page, wait_all=False)
                         continue
 
                     page_blocks, last_table_header = _parse_electronic_page(
@@ -462,7 +513,7 @@ def _parse_pdf_in_worker(
                         repeated_margins=repeated_margins,
                         prev_page_last_table_header=prev_page_last_table_header,
                     )
-                    blocks.extend(page_blocks)
+                    blocks_by_page[page_idx] = page_blocks
                     prev_page_last_table_header = last_table_header
                 finally:
                     # 显式释放单页 pdfplumber 对象缓存，防止长文档峰值内存飙升
@@ -471,9 +522,17 @@ def _parse_pdf_in_worker(
                         plumber_page.close()
                     if (page_idx + 1) % 20 == 0:
                         gc.collect()
+
+            while pending_ocr:
+                _drain_pending_ocr(pending_ocr, blocks_by_page, wait_all=True)
+        except Exception:
+            for fut in pending_ocr:
+                fut.cancel()
+            raise
         finally:
             plumber_doc.close()
 
+        blocks = [blk for page_blks in blocks_by_page for blk in page_blks]
         return ParsedDocument(
             file_type="pdf",
             page_count=page_count,
@@ -601,18 +660,20 @@ def _parse_electronic_page(
                 continue
 
             # 多页文档（>=3 页）在页眉/页脚窄带内剔除高频重复页眉及孤立页码
+            # 公文格式（GB/T 9704）底部页码“— N —”通常位于 y0 ≈ 0.88，单独放宽纯页码检测阈值
             if page_count >= 3:
+                norm_margin = _normalize_margin_text(raw_line_text)
+                if (
+                    norm_lb.y1 < _TOP_MARGIN_Y1_MAX or norm_lb.y0 >= _PAGE_NUMBER_BOTTOM_Y0_MIN
+                ) and _PAGE_NUMBER_RE.match(norm_margin):
+                    continue
                 band: str | None = None
                 if norm_lb.y1 < _TOP_MARGIN_Y1_MAX:
                     band = "top"
                 elif norm_lb.y0 > _BOTTOM_MARGIN_Y0_MIN:
                     band = "bottom"
-                if band is not None:
-                    norm_margin = _normalize_margin_text(raw_line_text)
-                    if (band, norm_margin) in repeated_margins or _PAGE_NUMBER_RE.match(
-                        norm_margin
-                    ):
-                        continue
+                if band is not None and (band, norm_margin) in repeated_margins:
+                    continue
 
             for span in line.get("spans") or []:
                 stripped = str(span.get("text") or "").strip()

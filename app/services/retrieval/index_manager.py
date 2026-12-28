@@ -14,7 +14,7 @@ from typing import Any
 import chromadb
 import jieba
 from rank_bm25 import BM25Okapi
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings, get_settings
@@ -40,9 +40,25 @@ _STRUCTURED_CODE_RE = re.compile(
 )
 _PURE_PUNCT_RE = re.compile(r"^[\s\W_]+$", re.UNICODE)
 _APPROVED_REVIEW_STATUSES = frozenset({"AUTO_APPROVED", "MANUALLY_APPROVED"})
-_INDEXABLE_DOC_STATUSES = frozenset({"EXTRACTED", "INDEXED"})
+_INDEXABLE_DOC_STATUSES = frozenset({"EXTRACTED", "INDEXED", "NEEDS_REVIEW"})
 _STUCK_INFLIGHT_STATUSES = ("PARSING", "EXTRACTING", "INDEXING")
 _CHROMA_DELETE_BATCH_SIZE = 500
+
+
+def _searchable_chunks_where():
+    """
+    PG 中应与 Chroma / BM25 保持一致的可检索切片集合：
+    1. 所有 INDEXED 文档的全部切片（含已核准 structured_summary）；
+    2. 已完成纯正文建索引的 NEEDS_REVIEW 文档基础切片（chroma_id 非空且严禁含 structured_summary）。
+    """
+    return or_(
+        Document.status == "INDEXED",
+        and_(
+            Document.status == "NEEDS_REVIEW",
+            DocumentChunk.chroma_id.is_not(None),
+            DocumentChunk.chunk_type != "structured_summary",
+        ),
+    )
 
 
 def build_retrieval_text(context_prefix: str, content: str) -> str:
@@ -482,12 +498,12 @@ class IndexManager:
         return hits
 
     async def startup_load_bm25(self) -> int:
-        """启动时从 PG 加载全部 INDEXED 文档切片，在工作线程分词并原子构建 BM25。"""
+        """启动时从 PG 加载全部可检索切片（INDEXED + 已索引正文的 NEEDS_REVIEW），构建 BM25。"""
         async with self._session_factory() as session:
             stmt = (
                 select(DocumentChunk, Document.file_name, Document.doc_category)
                 .join(Document, DocumentChunk.doc_id == Document.id)
-                .where(Document.status == "INDEXED")
+                .where(_searchable_chunks_where())
                 .order_by(DocumentChunk.doc_id.asc(), DocumentChunk.chunk_index.asc())
             )
             rows = (await session.execute(stmt)).all()
@@ -554,23 +570,21 @@ class IndexManager:
                     )
 
             async with self._session_factory() as session:
-                indexed_doc_rows = (
-                    await session.execute(
-                        select(Document.id).where(Document.status == "INDEXED")
-                    )
-                ).scalars().all()
                 indexed_chunk_pairs = (
                     await session.execute(
-                        select(DocumentChunk.id, DocumentChunk.doc_id)
+                        select(DocumentChunk.id, DocumentChunk.doc_id, Document.status)
                         .join(Document, DocumentChunk.doc_id == Document.id)
-                        .where(Document.status == "INDEXED")
+                        .where(_searchable_chunks_where())
                     )
                 ).all()
 
-            indexed_doc_ids = {str(did) for did in indexed_doc_rows}
             expected_chunk_to_doc: dict[str, uuid.UUID] = {
-                str(cid): did for cid, did in indexed_chunk_pairs
+                str(cid): did for cid, did, _st in indexed_chunk_pairs
             }
+            doc_status_by_id: dict[uuid.UUID, str] = {
+                did: st for _cid, did, st in indexed_chunk_pairs
+            }
+            indexed_doc_ids = {str(did) for did in doc_status_by_id}
             indexed_chunk_ids = set(expected_chunk_to_doc.keys())
 
             def _reconcile_chroma() -> tuple[int, list[str], int, list[uuid.UUID], int]:
@@ -635,6 +649,12 @@ class IndexManager:
             ) = await asyncio.to_thread(_reconcile_chroma)
 
             if missing_doc_uuids:
+                missing_indexed_uuids = [
+                    did for did in missing_doc_uuids if doc_status_by_id.get(did) == "INDEXED"
+                ]
+                missing_review_uuids = [
+                    did for did in missing_doc_uuids if doc_status_by_id.get(did) == "NEEDS_REVIEW"
+                ]
                 async with self._session_factory() as session, session.begin():
                     await session.execute(
                         delete(DocumentChunk).where(
@@ -647,18 +667,30 @@ class IndexManager:
                         .where(DocumentChunk.doc_id.in_(missing_doc_uuids))
                         .values(chroma_id=None)
                     )
-                    await session.execute(
-                        update(Document)
-                        .where(Document.id.in_(missing_doc_uuids))
-                        .values(
-                            status="EXTRACTED",
-                            error_message=(
-                                "启动对账检测到 ChromaDB 缺失向量，已自动降级为 EXTRACTED，"
-                                "请调用 /index 重建索引"
-                            ),
-                            updated_at=func.now(),
+                    if missing_indexed_uuids:
+                        await session.execute(
+                            update(Document)
+                            .where(Document.id.in_(missing_indexed_uuids))
+                            .values(
+                                status="EXTRACTED",
+                                error_message=(
+                                    "启动对账检测到 ChromaDB 缺失向量，已自动降级为 EXTRACTED，"
+                                    "请调用 /index 重建索引"
+                                ),
+                                updated_at=func.now(),
+                            )
                         )
-                    )
+                    if missing_review_uuids:
+                        await session.execute(
+                            update(Document)
+                            .where(Document.id.in_(missing_review_uuids))
+                            .values(
+                                error_message=(
+                                    "启动对账检测到 ChromaDB 缺失正文向量，请调用 /index 重建索引"
+                                ),
+                                updated_at=func.now(),
+                            )
+                        )
 
             bm25_loaded = await self.startup_load_bm25()
             async with self._session_factory() as session:
@@ -667,7 +699,7 @@ class IndexManager:
                         await session.execute(
                             select(func.count(DocumentChunk.id))
                             .join(Document, DocumentChunk.doc_id == Document.id)
-                            .where(Document.status == "INDEXED")
+                            .where(_searchable_chunks_where())
                         )
                     ).scalar_one()
                 )
@@ -738,8 +770,10 @@ class IndexManager:
                     raise NotFoundError(f"文档不存在：{doc_id}")
                 if doc.status not in _INDEXABLE_DOC_STATUSES:
                     raise ConflictError(
-                        f"当前文档状态为 {doc.status}，仅允许对 EXTRACTED 或 INDEXED 状态文档建索引"
+                        f"当前文档状态为 {doc.status}，"
+                        "仅允许对 EXTRACTED、NEEDS_REVIEW 或 INDEXED 状态文档建索引"
                     )
+                is_needs_review = doc.status == "NEEDS_REVIEW"
                 was_already_indexed = doc.status == "INDEXED"
 
                 base_chunks = (
@@ -753,25 +787,43 @@ class IndexManager:
                     )
                 ).scalars().all()
 
-                # 在构造摘要同一快照点精确记录未同步审计 ID，杜绝误标并发新审计
-                snapshot_audit_ids = list(
-                    (
-                        await session.execute(
-                            select(AuditLog.id).where(
-                                AuditLog.doc_id == doc_id,
-                                AuditLog.vector_synced.is_(False),
-                            )
-                        )
-                    ).scalars().all()
+                had_existing_index = was_already_indexed or (
+                    is_needs_review and any(c.chroma_id is not None for c in base_chunks)
                 )
-                summary_text = await self._build_approved_summary_text(session, doc)
 
-            target_audit_ids = sorted(set(snapshot_audit_ids) | set(mark_audit_ids or []))
+                # NEEDS_REVIEW 文档仅索引纯正文切片供 RAG 问答，严禁写入未复核台账摘要或误标审计同步
+                summary_page_num = 1
+                if is_needs_review:
+                    snapshot_audit_ids: list[int] = []
+                    summary_text: str | None = None
+                else:
+                    # 在构造摘要同一快照点精确记录未同步审计 ID，杜绝误标并发新审计
+                    snapshot_audit_ids = list(
+                        (
+                            await session.execute(
+                                select(AuditLog.id).where(
+                                    AuditLog.doc_id == doc_id,
+                                    AuditLog.vector_synced.is_(False),
+                                )
+                            )
+                        ).scalars().all()
+                    )
+                    summary_text, summary_page_num = await self._build_approved_summary_with_page(
+                        session, doc, base_chunks
+                    )
+
+            target_audit_ids = (
+                []
+                if is_needs_review
+                else sorted(set(snapshot_audit_ids) | set(mark_audit_ids or []))
+            )
 
             # 准备待向量化的全量切片清单
             max_idx = max((c.chunk_index for c in base_chunks), default=-1)
             summary_chunk_id = uuid.uuid4()
-            summary_prefix = f"[文件: {doc.file_name} | 章节: 结构化台账摘要 | 页码: P1]"
+            summary_prefix = (
+                f"[文件: {doc.file_name} | 章节: 结构化台账摘要 | 页码: P{summary_page_num}]"
+            )
 
             work_items: list[dict[str, Any]] = [
                 {
@@ -804,7 +856,7 @@ class IndexManager:
                         "chunk_type": "structured_summary",
                         "context_prefix": summary_prefix,
                         "content": summary_text,
-                        "page_num": 1,
+                        "page_num": summary_page_num,
                         "bbox": [],
                         "retrieval_text": build_retrieval_text(summary_prefix, summary_text),
                     }
@@ -813,9 +865,9 @@ class IndexManager:
             if not work_items:
                 raise ConflictError("文档无任何可索引切片")
 
-            # 首次建索引先置 INDEXING；已 INDEXED 文档在 Embedding 成功前保持健康旧索引不动
+            # 首次建索引先置 INDEXING；已建索引与 NEEDS_REVIEW 文档在 Embedding 阶段保持原状态不动
             index_mutated = False
-            if not was_already_indexed:
+            if not had_existing_index and not is_needs_review:
                 async with self._session_factory() as session, session.begin():
                     await session.execute(
                         update(Document)
@@ -908,7 +960,7 @@ class IndexManager:
                                 chunk_type="structured_summary",
                                 context_prefix=summary_prefix,
                                 content=summary_text,
-                                page_num=1,
+                                page_num=summary_page_num,
                                 bbox=[],
                                 chroma_id=str(summary_chunk_id),
                             )
@@ -922,10 +974,11 @@ class IndexManager:
                                 .values(chroma_id=str(item["chunk_id"]))
                             )
 
+                    final_doc_status = "NEEDS_REVIEW" if is_needs_review else "INDEXED"
                     await session.execute(
                         update(Document)
                         .where(Document.id == doc_id)
-                        .values(status="INDEXED", error_message=None, updated_at=func.now())
+                        .values(status=final_doc_status, error_message=None, updated_at=func.now())
                     )
 
                     if target_audit_ids:
@@ -942,14 +995,14 @@ class IndexManager:
 
                 return DocumentIndexResponse(
                     doc_id=doc_id,
-                    status="INDEXED",
+                    status=final_doc_status,
                     indexed_chunks=len(work_items),
                     has_structured_summary=bool(summary_text),
                     vector_synced_audits=synced_audits,
                 )
             except Exception as exc:
                 # 重索引/热同步在 Embedding 阶段（尚未改动旧索引）失败时，严禁删掉健康旧向量
-                if was_already_indexed and not index_mutated:
+                if had_existing_index and not index_mutated:
                     logger.warning(
                         "Re-index failed before mutating existing healthy index for doc %s: %s",
                         doc_id,
@@ -957,10 +1010,11 @@ class IndexManager:
                     )
                     raise
 
-                # 首次建索引或已开始写入后的半失败：清除残余向量与 BM25，置可重试失败态
+                # 首次建索引或写入半失败：清除残余向量与 BM25，置失败态（NEEDS_REVIEW 维持待复核态）
                 await self._cleanup_chroma_doc_safe(doc_id)
                 await self._bm25.remove_doc(doc_id)
                 err_msg = f"向量建索引失败：{self._sanitize_index_error(exc)}"[:500]
+                target_fail_status = "NEEDS_REVIEW" if is_needs_review else failure_status
                 try:
                     async with self._session_factory() as session, session.begin():
                         await session.execute(
@@ -978,7 +1032,7 @@ class IndexManager:
                             update(Document)
                             .where(Document.id == doc_id)
                             .values(
-                                status=failure_status,
+                                status=target_fail_status,
                                 error_message=err_msg,
                                 updated_at=func.now(),
                             )
@@ -1073,9 +1127,38 @@ class IndexManager:
                 removed_chunks=chunk_count,
             )
 
-    async def _build_approved_summary_text(
-        self, session: AsyncSession, doc: Document
-    ) -> str | None:
+    @staticmethod
+    def _extract_source_page_from_evidence(
+        field_evidence: dict[str, Any] | None,
+        chunk_page_by_idx: dict[int, int],
+    ) -> int | None:
+        if not isinstance(field_evidence, dict):
+            return None
+        pages: list[int] = []
+        for ev in field_evidence.values():
+            if not isinstance(ev, dict):
+                continue
+            bboxes = ev.get("evidence_bbox")
+            if isinstance(bboxes, list):
+                for box in bboxes:
+                    if (
+                        isinstance(box, dict)
+                        and isinstance(box.get("page"), int)
+                        and box["page"] >= 1
+                    ):
+                        pages.append(int(box["page"]))
+            src_idx = ev.get("source_chunk_index")
+            if isinstance(src_idx, int) and src_idx in chunk_page_by_idx:
+                pages.append(chunk_page_by_idx[src_idx])
+        return min(pages) if pages else None
+
+    async def _build_approved_summary_with_page(
+        self,
+        session: AsyncSession,
+        doc: Document,
+        base_chunks: list[DocumentChunk],
+    ) -> tuple[str | None, int]:
+        chunk_page_by_idx = {c.chunk_index: int(c.page_num) for c in base_chunks}
         if doc.doc_category == "contract":
             ledger = (
                 await session.execute(
@@ -1083,8 +1166,14 @@ class IndexManager:
                 )
             ).scalar_one_or_none()
             if ledger is not None and ledger.review_status in _APPROVED_REVIEW_STATUSES:
-                return build_contract_summary_text(doc, ledger)
-            return None
+                page = (
+                    self._extract_source_page_from_evidence(
+                        ledger.field_evidence, chunk_page_by_idx
+                    )
+                    or 1
+                )
+                return build_contract_summary_text(doc, ledger), page
+            return None, 1
 
         if doc.doc_category == "financial_report":
             metrics = (
@@ -1101,7 +1190,23 @@ class IndexManager:
                 )
             ).scalars().all()
             if metrics:
-                return build_report_summary_text(doc, list(metrics))
-            return None
+                pages = [
+                    p
+                    for m in metrics
+                    if (
+                        p := self._extract_source_page_from_evidence(
+                            m.field_evidence, chunk_page_by_idx
+                        )
+                    )
+                    is not None
+                ]
+                return build_report_summary_text(doc, list(metrics)), (min(pages) if pages else 1)
+            return None, 1
 
-        return None
+        return None, 1
+
+    async def _build_approved_summary_text(
+        self, session: AsyncSession, doc: Document
+    ) -> str | None:
+        text_val, _page = await self._build_approved_summary_with_page(session, doc, [])
+        return text_val

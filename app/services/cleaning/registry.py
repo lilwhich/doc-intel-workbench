@@ -104,6 +104,58 @@ def normalize_cn_brackets(value: str) -> str:
     return value.replace("(", "（").replace(")", "）")
 
 
+_BLANK_PLACEHOLDER_RE = re.compile(r"^[_＿\-—=~·/\\|\s（）()\[\]【】]+$")
+_GENERIC_PARTY_ROLE_LABELS = frozenset(
+    {
+        "甲方",
+        "乙方",
+        "丙方",
+        "丁方",
+        "出卖人",
+        "买受人",
+        "采购方",
+        "采购人",
+        "供应方",
+        "供应商",
+        "委托方",
+        "受托方",
+        "发包方",
+        "发包人",
+        "承包方",
+        "承包人",
+        "消费者",
+        "服务方",
+        "空白",
+        "待填",
+        "待填写",
+        "未填写",
+        "无",
+    }
+)
+_TEMPLATE_PARTY_ROLE_RE = re.compile(
+    r"^(?:[^\s:：]{1,16}[（(](?:以下)?简称[甲乙丙丁]方[)）]|"
+    r"[甲乙丙丁]方[（(][^）)]{1,16}[)）])$"
+)
+
+
+def reject_blank_template_label(value: str) -> str:
+    """
+    拦截空白示范合同模板中仅提取到角色栏位标签/下划线占位符的伪主体名称
+    （如“消费者（以下简称甲方）：”、“甲方（买受人）”、“______”），触发 TIER1 人工复核。
+    """
+    text = strip_whitespace(value)
+    if not text:
+        raise ValueError("合同主体名称为空")
+    if text.endswith((":", "：")):
+        raise ValueError(f"检测到以冒号结尾的空白模板栏位标签，缺少实际主体名称：{text}")
+    if _BLANK_PLACEHOLDER_RE.fullmatch(text):
+        raise ValueError(f"检测到空白占位符，缺少实际主体名称：{text}")
+    compact = re.sub(r"\s+", "", text)
+    if compact in _GENERIC_PARTY_ROLE_LABELS or _TEMPLATE_PARTY_ROLE_RE.fullmatch(compact):
+        raise ValueError(f"检测到空白示范合同角色标签，缺少实际主体名称：{text}")
+    return text
+
+
 def to_upper_ascii(value: str) -> str:
     """去除内部空格并将 ASCII 字母转为大写（用于合同编号等）。"""
     return re.sub(r"\s+", "", value).upper()
@@ -225,11 +277,34 @@ def parse_cn_or_numeric_amount(value: str) -> str:
     return format(dec, "f")
 
 
+_METRIC_PERCENT_RE = re.compile(
+    r"^(?P<sign>[+-]?)\s*(?P<num>\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*[%％]$"
+)
+
+
 def parse_metric_number(value: str) -> str:
     """
     财务报表指标数值清洗器：
-    兼容千分位、负数、会计括号负数、万/亿换算，输出精确到 0.0001 的 Decimal 字符串。
+    兼容千分位、负数、会计括号负数、万/亿/千换算以及百分比比率指标（如 11.16%、-3.46%），
+    输出精确到 0.0001 的 Decimal 字符串。
     """
+    text = strip_whitespace(value)
+    if text:
+        is_acct_neg = (text.startswith("(") and text.endswith(")")) or (
+            text.startswith("（") and text.endswith("）")
+        )
+        inner = text[1:-1].strip() if is_acct_neg else text
+        pct_m = _METRIC_PERCENT_RE.match(inner)
+        if pct_m:
+            if is_acct_neg and pct_m.group("sign"):
+                raise ValueError(f"比率符号重复冲突：{value}")
+            try:
+                dec = Decimal(pct_m.group("num").replace(",", ""))
+            except InvalidOperation as exc:
+                raise ValueError(f"无法解析百分比指标：{value}") from exc
+            if is_acct_neg or pct_m.group("sign") == "-":
+                dec = -dec
+            return format(dec.quantize(_FOUR_DECIMALS, rounding=ROUND_HALF_UP), "f")
     dec = _parse_amount_to_decimal(value, allow_negative=True, quantize_exp=_FOUR_DECIMALS)
     return format(dec, "f")
 
@@ -322,17 +397,30 @@ def infer_document_fiscal_period(file_name: str) -> str | None:
     return None
 
 
+_YEARLESS_QUARTER_RE = re.compile(
+    r"^(?:第?([1-4一二三四壹贰叁肆])季度?|Q([1-4]))$",
+    re.IGNORECASE,
+)
+
+
 def resolve_relative_fiscal_period(raw_period: str | None, doc_period: str | None) -> str | None:
-    """将“本报告期/本报告期末/上年度末”等相对期间基于文档基准报告期做确定性归一化。"""
+    """
+    将“本报告期/本报告期末/上年度末”及无年份季度标签（“第一季度”..“第四季度”、“Q1”..“Q4”）
+    基于文档基准报告期做确定性归一化。
+    """
     if not raw_period or not doc_period:
         return None
     compact = re.sub(r"\s+", "", raw_period)
     if compact in _RELATIVE_CURRENT_PERIODS:
         return doc_period
-    if compact in _RELATIVE_PRIOR_FY_PERIODS:
-        m = re.match(r"^(\d{4})-", doc_period)
-        if m:
-            return f"{int(m.group(1)) - 1}-FY"
+    m_year = re.match(r"^(\d{4})-", doc_period)
+    if compact in _RELATIVE_PRIOR_FY_PERIODS and m_year:
+        return f"{int(m_year.group(1)) - 1}-FY"
+    m_q = _YEARLESS_QUARTER_RE.fullmatch(compact)
+    if m_q and m_year:
+        q_raw = m_q.group(1) or m_q.group(2)
+        if q_raw and q_raw in _QUARTER_MAP:
+            return f"{m_year.group(1)}-{_QUARTER_MAP[q_raw]}"
     return None
 
 
@@ -518,6 +606,7 @@ def normalize_metric_unit(value: str) -> str:
 CLEANER_REGISTRY: dict[str, CleanerFunc] = {
     "strip_whitespace": strip_whitespace,
     "normalize_cn_brackets": normalize_cn_brackets,
+    "reject_blank_template_label": reject_blank_template_label,
     "to_upper_ascii": to_upper_ascii,
     "parse_cn_or_numeric_amount": parse_cn_or_numeric_amount,
     "parse_metric_number": parse_metric_number,

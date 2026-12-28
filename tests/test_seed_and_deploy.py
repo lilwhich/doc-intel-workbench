@@ -241,7 +241,7 @@ def test_docker_compose_enforces_2c2g_memory_limits_and_single_worker() -> None:
 
 def test_nginx_conf_disables_sse_buffering_and_sets_upload_limit() -> None:
     nginx = (PROJECT_ROOT / "deploy" / "nginx.conf").read_text(encoding="utf-8")
-    assert "client_max_body_size 15m;" in nginx
+    assert "client_max_body_size 35m;" in nginx
     assert "/api/v1/chat/stream" in nginx
     assert "proxy_buffering off;" in nginx
     assert "proxy_cache off;" in nginx

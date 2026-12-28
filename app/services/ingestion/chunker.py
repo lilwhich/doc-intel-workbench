@@ -20,6 +20,13 @@ _HEADING_PATTERNS: list[tuple[int, re.Pattern[str]]] = [
 ]
 
 _ARABIC_SUBHEADING_RE = re.compile(r"^\d+、[\u4e00-\u9fff].*$")
+_CN_ARTICLE_HEADING_RE = re.compile(
+    r"^第[一二三四五六七八九十百千0-9]+条(?:[\s：:]+(.*))?$"
+)
+_INLINE_ARTICLE_PUNCT = (
+    "，", ",", "。", "；", ";", "：", ":", "、",
+    "《", "》", "（", "）", "(", ")", "“", "”",
+)
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；\n])|(?<!\d)(?<=[.!?])\s+")
 _MD_SEPARATOR_RE = re.compile(r"^\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$")
@@ -57,6 +64,18 @@ def detect_heading_level(block: ParsedBlock) -> int | None:
         return None
     for level, pattern in _HEADING_PATTERNS:
         if pattern.match(text):
+            # 对公文/制度“第X条 正文首句同行”排版（如 `第一条 为进一步加强...，依据《...`），
+            # 仅在独立无标点短标题（条后正文 <= 16 字且无句内标点）时识别为标题，
+            # 避免把条款首行剥离进 section_title 导致 content 残缺。
+            article_m = _CN_ARTICLE_HEADING_RE.match(text)
+            if article_m is not None:
+                article_tail = (article_m.group(1) or "").strip()
+                if article_tail and (
+                    len(article_tail) > 16
+                    or any(p in article_tail for p in _INLINE_ARTICLE_PUNCT)
+                ):
+                    return None
+                return level
             # 对数字子条款（如 3.1 / 4.2 / 5.1）：含句内标点（：/，/；）或超 35 字视为条款正文，
             # 严禁吞入 section_title 导致首行金额/税率/条件从原始 content 中丢失
             if (
@@ -256,14 +275,23 @@ def chunk_document(
         current_len = 0
 
         for unit in sentence_units:
+            # 严格按页封口：不将不同页的正文并入同一切片，杜绝引用页码偏移（PAGE_MISMATCH）
+            if current_group and unit.page_num != current_group[-1].page_num:
+                grouped.append(current_group)
+                current_group = [unit]
+                current_len = len(unit.text)
+                continue
+
             sep_len = 1 if current_group else 0
             if current_group and current_len + sep_len + len(unit.text) > target_max:
                 grouped.append(current_group)
-                # 从上一块末尾提取完整句子级 overlap（不超过 overlap_chars 且保证前进）
+                # 从上一块末尾提取同页完整句子级 overlap（不超过 overlap_chars 且保证前进）
                 overlap_units: list[_TextUnit] = []
                 if overlap_chars > 0:
                     acc = 0
                     for prev in reversed(current_group):
+                        if prev.page_num != unit.page_num:
+                            break
                         add = len(prev.text) + (1 if overlap_units else 0)
                         if acc + add > overlap_chars:
                             break

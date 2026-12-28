@@ -162,11 +162,13 @@ async def test_review_resolve_triggers_hotsync_makes_new_amount_searchable_and_f
         )
         doc_id = uuid.UUID(up.json()["doc_id"])
 
-        # NEEDS_REVIEW 文档严禁建索引 -> 409 Conflict
+        # NEEDS_REVIEW 文档已自动建立纯正文索引（不生成未复核台账摘要），且维持 NEEDS_REVIEW 状态
         d_before = await client.get(f"/api/v1/documents/{doc_id}")
         assert d_before.json()["status"] == "NEEDS_REVIEW"
-        idx_blocked = await client.post(f"/api/v1/documents/{doc_id}/index")
-        assert idx_blocked.status_code == 409
+        idx_before = await client.post(f"/api/v1/documents/{doc_id}/index")
+        assert idx_before.status_code == 200
+        assert idx_before.json()["status"] == "NEEDS_REVIEW"
+        assert idx_before.json()["has_structured_summary"] is False
 
         # 人工复核将金额修正为 2,880,000.00 -> 自动触发热同步
         reviews_resp = await client.get("/api/v1/reviews", params={"doc_id": str(doc_id)})

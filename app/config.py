@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     # 本地持久化与文件存储
     chroma_persist_dir: Path = PROJECT_ROOT / "data" / "chroma"
     upload_dir: Path = PROJECT_ROOT / "data" / "uploads"
-    max_upload_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    max_upload_size_bytes: int = Field(default=30 * 1024 * 1024, gt=0)
 
     # 入库并发与解析切分参数
     ingestion_max_concurrency: int = Field(default=2, ge=1, le=16)
@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     ocr_provider: str = "stub"  # stub | gemini | rapidocr
     ocr_timeout_seconds: float = Field(default=30.0, gt=0)
     ocr_max_retries: int = Field(default=2, ge=0, le=5)
+    ocr_max_concurrency: int = Field(default=3, ge=1, le=8)
 
     # 结构感知切分参数
     chunk_target_min_chars: int = Field(default=400, ge=50)
