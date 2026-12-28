@@ -234,3 +234,115 @@
   4. **A 股期间词与宽表 `colspan` 优化**（[registry.py](../app/services/cleaning/registry.py)、[pdf_parser.py](../app/services/ingestion/pdf_parser.py)、[file_validator.py](../app/services/ingestion/file_validator.py)）：`宁德时代2024年报摘要.pdf` 从 `NEEDS_REVIEW (2)` 变为 **`EXTRACTED`（`0` 复核项、100% `AUTO_APPROVED`）**；`比亚迪2024年报全文.pdf`（290 页）`TIER1_RULE` `2 → 0` 且告警宽表块 **`11 → 3`（`-72.7%`）**；`.doc` 拦截补充“请先另存为 `.docx` 或导出 `.pdf` 后上传”引导文案。
   5. **剩余已知边界（诚实保留）**：扫描合同中文大写若带中间括号装饰词 `人民币（大写）捌拾陆万元整` 会触发 `TIER1_RULE` 进人工复核（零错账风险，后续可微调前缀剥离正则）；空白合同示范文本仍按 `contract` 拦截隔离，建议按 `policy`/`other` 上传用于条款检索。
 
+---
+
+### Case 16：`v1.5.1` 零污染新批次（`fresh批`）8 份未见真实素材泛化验证暴露的新缺陷清单（P0–P2，待确认修复）
+- **复现来源（`fresh批`）**：基于冻结代码 `v1.5.1 (62fd8b7)`（未作任何特调或代码改动），在独立隔离库 `doc_intel_fresh_eval`（验证后已销毁）对全新未见、零重叠的 8 份公开真实 PDF（伊利股份 270 页年报全文与经营数据公告、海尔智家 247 页年报全文与年报摘要、建设工程总承包 103 页与数据中介 16 页示范合同、岳阳东站 7 页全扫描施工合同、支付系统 319 项目 11.89 MB / 56 页全扫描采购合同）执行全链路实测（完整数据见 [v1.5.1-real-corpus-fresh-validation-report.md](reports/v1.5.1-real-corpus-fresh-validation-report.md)）。
+- **已验证真泛化的 `v1.5.1` 修复**：① 270 页/247 页大年报 RSS 仅净增 `+31.24 MB` / `+50.97 MB`（峰值 ≤ `231.30 MB`）；② `GeminiOCRProvider` 连接池复用实现 0 次 `ConnectError`；③ `ocr_block` 分组合并将 7 页全扫描合同收敛为 `13` 块（中位 `544` 字）、18 页降级 OCR 收敛为 `31` 块（中位 `424` 字），两份真实扫描合同 `TIER2_GROUNDING` 误报均清零且大小写金额勾稽 100% 通过；④ `"2024年末"` 自动归一化为 `2024-FY`。
+- **本批（`fresh批`）新暴露的 8 项真实失败与降级缺陷（严禁静默吞掉，本次未改代码，修复方案待确认）**：
+  1. **【P0 / `fresh批`】超大扫描采购合同触发默认 10 MB 上传拦截（HTTP 413）**：`支付系统319展示平台更新改造项目合同.pdf` 实测 `12,465,035` 字节（`11.89 MB`），在默认 `max_upload_size_bytes = 10,485,760`（10 MB）下被入口直接拒绝（`FileTooLargeError`）。真实多页带章扫描政府采购合同（附设备清单）普遍在 10–30 MB 之间。
+  2. **【P0 / `fresh批`】56 页长扫描件 OCR 无 RPM 节流、无页级断点/降级且不区分 429 RPM 与日限额（RPD）**：绕过上传上限直接以原版 `parse_pdf` + `GeminiOCRProvider`（`gemini-3.5-flash-lite`）解析 56 页扫描件时，前 15 页成功（`57.057 s`），第 16 页触发 `HTTP 429` 导致整份文档直接 `FAILED`、前 15 页结果全部作废；同时 `GeminiOCRProvider` 与 `GeminiLLMClient` 吞掉了 Google 响应体中的 `QuotaFailure`（`500 RPD Free Tier RESOURCE_EXHAUSTED`，需等待 `2h49m`）与 `retryDelay`，对日限额耗尽仍盲目执行 `0.5s/1.0s` 短退避重试，随后 8 份抽取在默认模型下 `8/8` 全部 `FAILED`。
+  3. **【P1 / `fresh批`】OCR 填空下划线 `_5_%` 导致 `CitationVerifier` 误杀合法引用（`0/2` 通过）**：`支付系统319` 扫描合同原件中带下划线手填/机打比例被 Gemini OCR 输出为 `合同总价款的_5_%`（及 `分_三_次支付`）；问答用例 `F3` 精准答出三次付款 `50%/45%/5%` 及全部金额且模糊匹配达 `0.825`，却因 `CitationVerifier` 无法识别 `_5_%` 为 `5%` 而报 `NUMERIC_MISMATCH_IN_SOURCE: 百分比 5% 未在引用原文中出现`，导致 `[C1][C2]` 全部被误降级（`0/2`）。
+  4. **【P1 / `fresh批`】财报期间清洗器漏覆盖 `"YYYY年1-12月"`（及 `"1-6月/1-9月/1-3月"`）区间写法**：`伊利股份2024经营数据公告.pdf` 中 5 条产品营业收入记录的期间均为 `"2024年1-12月"`，`normalize_fiscal_period` 未支持该 A 股经营数据公告高频写法，全部触发 `TIER1_RULE`（`无法解析会计期间：2024年1-12月`）并退化为 `UNKNOWN-PERIOD` 落库。
+  5. **【P1 / `fresh批`】跨模型抽取 `evidence_quote` 缺失引发财报 `TIER2_GROUNDING` 误报风暴 + 拼接指标名假篡改告警**：在 `gemini-3.5-flash-lite` 500 RPD 耗尽后切同系 `gemini-3.1-flash-lite` 跑财报抽取，4 份财报全部数值精确到分（如伊利 `115,393,310,976.69`、海尔 `285,981,225,203.93`），但该模型对重复元字段（`entity_name`/`fiscal_period`/`metric_unit` 及部分 `metric_value`）省略 `evidence_quote`，引发每份财报 `25–35` 条 `TIER2_GROUNDING` 阻塞；此外，Prompt 要求拼接 `"<分部>-营业收入"`（如 `液体乳-营业收入`），即使 `fuzzy_score=1.000` 仍被 `TIER2` 判为“无法在原文锚定，疑似幻觉篡改”。
+  6. **【P2 / `fresh批`】宽表非 `None` 单元格跨列重复残留（未完全收敛）**：`v1.5.1` 仅抑制了 `val is None` 的横向合并回填，但 `pdfplumber` 在 `海尔智家2024年报全文.pdf` P107（前十名股东持股表）对同一实体/股份类别/持股数直接吐出相邻重复非空单元格（如 `| 海尔卡奥斯股份有限公司 | 海尔卡奥斯股份有限公司 | ... | 1,258,684,824 | 1,258,684,824 |`），且伊利 270p（`22` 块）与海尔 247p（`24` 块）中多处跨列小标题行（如 `主营业务分产品情况`）仍重复写入多列。
+  7. **【P2 / `fresh批`】合同编号全角破折号 `—` 拒收 & 实体简称 SQL 失配**：`建设项目工程总承包合同2020版.pdf` 编号 `GF—2020—0216` 因含中文破折号 `—`（U+2014）被 `contract_no` 正则校验拒收；另在 `F6` 跨公司财报问答中，用户问“伊利股份”导致 Agent 生成 `entity_name LIKE '%伊利股份%'`，未能匹配台账法定全称 `内蒙古伊利实业集团股份有限公司`（虽由 Agent 自动降级 `doc_search` 补齐，但多耗 1 步与额外 Token）。
+  8. **【P2 / `fresh批`】非金额合计指标触发分项勾稽误报 & 引用正文含文件名年份 `2026` 误杀 & 扫描孤立页码微切片**：`伊利股份2024经营数据公告` 中非金额指标 `合计-经销商数量`（`17,273 个`）因仅抽 1 个区域分项触发 `cross:report_component_sum_tolerance`（偏差 `73.63%`）；跨源问答 `C2` 引导句写出文件名年份 `（2026修订版）[C1]` 因 `2026` 仅位于 `context_prefix` 不在正文块内而触发 `NUMERIC_MISMATCH_IN_SOURCE`；扫描件 P18 纯页码页 OCR 输出 `"17"`（2 字）直接生成独立微切片。
+- **独立待确认修复方案**：已按优先级逐项沉淀至 [v1.5.1-real-corpus-fresh-validation-report.md](reports/v1.5.1-real-corpus-fresh-validation-report.md) 末尾第 7 节，待人工确认后再排期合入 `v1.5.2 / v1.6`。
+
+---
+
+### Case 17：`v1.5.1` 零污染新批次（`test3批`）8 份全新未见真实文档端到端测试暴露的 12 项问题清单与全量修复回执（P0–P2）
+- **复现来源（`test3批`）**：基于冻结源码 `v1.5.1`（零代码调优/改动），在独立隔离 PostgreSQL 16 库（`doc_intel_test3`）与独立临时向量/上传目录下，使用 `gemini-3.5-flash-lite`（生成/抽取/Agent/多模态 OCR）+ `text-embedding-v4` + `qwen3-rerank` 对 `data/demo_corpus_test3/` 共 8 份全新真实 PDF（美的 295 页年报、格力 248 页年报、顺丰 10 页年报摘要、山东 45 页新建商品房预售示范合同、黑龙江 16 页纯扫描家庭服务示范合同、汶川 8 页 10.36 MB 带章扫描水质监测采购合同、天府 11 页文艺汇演采购合同、华南师大 12 页差旅费管理办法）完成全链路解析入库、字段抽取勾稽、22 题主测问答（+1 题全量 SQL 探针）及逐条 PDF 原页引用核验（完整实测数据见 [v1.5.1-real-corpus-test3-validation-report.md](reports/v1.5.1-real-corpus-test3-validation-report.md)；所有人名仅留姓、电话/账号仅留后 4 位）。
+- **本批（`test3批`）新暴露与复现的 12 项问题（按严重程度排序，未改代码，待确认修复）**：
+  1. **【P0 / `test3批`】`/reviews/{id}/reject` 驳回空白合同模板后仍置 `MANUALLY_APPROVED` 并污染 `v_approved_contracts`**
+     - **文件**：`山东省新建商品房买卖合同预售2025版.pdf`、`黑龙江省家庭服务合同中介制2025版.pdf`
+     - **现象**：两份空白合同示范文本触发 `TIER1_RULE` 缺失必填（山东 6 项、黑龙江 3 项）；通过官方 `POST /api/v1/reviews/{id}/reject` 驳回全部复核项后，其 `contract_ledger.review_status` 仍被更新为 `MANUALLY_APPROVED`，双双进入 `v_approved_contracts` 并生成 `structured_summary`（黑龙江还带 `party_a="消费者（以下简称甲方）："` 标签文本）。
+     - **期望**：被驳回的模板记录保持 `REJECTED`，严禁进入 `v_approved_contracts` 与台账摘要。
+     - **实际**：`v_approved_contracts` 返回 4 行，Q18b 跨合同 SQL 统计错误回答“共有 4 份已核准合同”（实际仅 2 份真实采购合同）。
+     - **复现步骤**：以 `doc_category=contract` 上传两份模板 → 调 `POST /api/v1/reviews/{id}/reject` 关闭全部 OPEN 项 → 查询 `v_approved_contracts` 或运行 Q18b。
+  2. **【P0 / `test3批`】单页封面/示意图污染全篇 `is_scanned=True`，叠加财报双采样匹配键缺失致 `二次标准化=None` 100% 误报风暴**
+     - **文件**：`顺丰控股2024年报摘要.pdf`（10 页，仅 P4 业务图 `non_ws=26, cov=0.536`）、`美的集团2024年报全文.pdf`（295 页，仅 P1 封面图 `non_ws=26, cov=1.0`）
+     - **现象**：单页配图走 OCR 即将整份电子年报置 `is_scanned=True`，触发全部财报指标双采样；而 `extract_report_dual_v1.txt` 未要求输出 `metric_name`/`entity_name`，导致 `extractor.py` 按 `(entity_name, fiscal_period, metric_name)` 索引二次采样结果 100% 匹配为 `None`。
+     - **期望**：仅对来源切片为 `ocr_block` 的指标触发双采样，且双采样输出必须携带主键字段。
+     - **实际**：顺丰 12 项指标全部 `PENDING_REVIEW`（26 条 `TIER3`）、美的 6 项指标全部 `PENDING_REVIEW`（12 条告警），全部卡死在 `NEEDS_REVIEW` 无法自动索引。
+     - **复现步骤**：以 `financial_report` 上传上述两份 PDF → 查 `documents.is_scanned` 与 `review_queue`。
+  3. **【P0 / `test3批`】默认 10 MB 上传上限拦截真实带章扫描采购合同（HTTP 413），且 `NEEDS_REVIEW` 完全阻断 7/8 文档的正文 RAG 检索**
+     - **文件**：`汶川县地下水水质监测政府采购合同.pdf`（`10,867,517` 字节 = `10.36 MB`）及全部 7 份合同/财报文档
+     - **现象**：① 默认 10 MB 上限下 `汶川合同` 上传即返 HTTP `413 FILE_TOO_LARGE`（`actual_size_bytes=10551296`）；② 放宽至 20 MB 入库 8 份后，7/8 份文档因任意 1 条复核项停留在 `NEEDS_REVIEW`，调用 `/index` 返 HTTP `409 CONFLICT`，Chroma/BM25 仅收录 1 份制度文档（45 切片）。
+     - **期望**：默认上传上限覆盖 10–30 MB 带章扫描合同；非结构化正文索引与台账复核解耦。
+     - **实际**：汶川默认上传 413；入库后 `/health` 仅 `indexed_docs=1, bm25_chunks=45`。
+     - **复现步骤**：默认配置上传 `汶川合同`；放宽上限上传 8 份后查 `/health` 并对 `NEEDS_REVIEW` 文档调 `/index`。
+  4. **【P1 / `test3批`】带劣质内嵌文字层的全页带章扫描 PDF 绕过 Gemini OCR，签章页与正文大面积乱码**
+     - **文件**：`汶川县地下水水质监测政府采购合同.pdf`（8 页，每页 `image_coverage=0.827–0.847`）
+     - **现象**：因每页内嵌文字层有 151–756 非空字符（≥ 30），`pdf_parser` 判为电子页（`is_scanned=False, ocr_block=0`），将劣质文字层与红章乱码直接入库：P1 `地下水 号： 水质监测`（致 `contract_name` 触发 `TIER2`）、P4 `,烧混*vw`（致漏抽第二期 50% 付款条款）、P6 签章页 `阿坝藏族美族档治州纹州态 环境感`、P7 `2026年 0月8日`、P8 `382.600.00(元)`。
+     - **期望**：整页高图像覆盖且文字层含明显乱码/印章干扰时强制走多模态 OCR。
+     - **实际**：0 页走 OCR，签章页与付款节点存在严重乱码及漏抽。
+     - **复现步骤**：上传 `汶川合同` → 查看 `is_scanned` 与 P1/P4/P6/P7/P8 切片内容。
+  5. **【P1 / `test3批`】切分器跨页合块仅记起始页码导致 4 处引用页码错位（`PAGE_MISMATCH`），且 `structured_summary` 硬编码 `P1 / bbox=[]`**
+     - **文件**：`华南师范大学差旅费管理办法2024版.pdf`、`山东省新建商品房买卖合同预售2025版.pdf`、`天府百姓大舞台成都平原汇演政府采购合同.pdf`、`美的集团2024年报全文.pdf`、`汶川县地下水水质监测政府采购合同.pdf`
+     - **现象**：跨页合块使原页内容归入上一页 `page_num`，导致 Q07（标 P5 实 P6）、Q08（标 P34 实 P35）、Q19_retry `[C1]`（标 P3 实 P4）与 `[C2]`（标 P8 实 P9）全部指错页码；另 7 次 `structured_summary` 引用硬编码 `P1` 且 `bbox=0`（如 Q17 美的营收/净利唯一引用 `[C8]` 跳封面图 P1）。
+     - **期望**：切分保持页码准确不漂移；台账摘要引用回链真实数据页与坐标。
+     - **实际**：4 处单文档/制度引用偏移 1 页，7 处台账摘要引用无 `bbox`。
+     - **复现步骤**：运行 Q07/Q08/Q17/Q19_retry，将 `citations[].page_num` 与原始 PDF 逐页文本比对。
+  6. **【P1 / `test3批`】公文制度“第X条+正文同行”被切分器误作标题剥离进 `section_title`，致正文首句残缺**
+     - **文件**：`华南师范大学差旅费管理办法2024版.pdf`
+     - **现象**：`第一条  为进一步加强...` 等整行被当作标题移入 `section_title`，`idx=2..9` 等切片 `content` 均从半个词开始（如 `区出差乘坐火车...`）并混入 `— 2 —`/`— 3 —` 页码。
+     - **期望**：长条款首行留在 `content` 正文内，仅抽 `第X条` 作章节标签。
+     - **实际**：大量切片 `content` 与引用 `quote` 首句残缺。
+     - **复现步骤**：上传 `华南师大` 后调用 `GET /api/v1/documents/{doc_id}/chunks` 检视 `idx=2..9`。
+  7. **【P1 / `test3批`】`v_approved_financial_metrics.reporting_scope` 将合并主表 `营业收入`/`总资产`/`经营现金流` 误标为 `other`**
+     - **文件**：`美的集团2024年报全文.pdf`、`格力电器2024年报全文.pdf`、`顺丰控股2024年报摘要.pdf`
+     - **现象**：`005` 迁移视图仅把名称含 `归属于/合并` 的指标判为 `consolidated`，三家公司 `营业收入`、`总资产`、`经营活动产生的现金流量净额` 均落为 `other`。
+     - **期望**：合并主表标准指标归入 `consolidated`。
+     - **实际**：三家公司上述核心指标 `reporting_scope='other'`；Q17 对比美的 vs 格力未走 `sql_query`。
+     - **复现步骤**：三份年报核准后查询 `SELECT entity_name, metric_name, reporting_scope FROM v_approved_financial_metrics`。
+  8. **【P1 / `test3批`】`CitationVerifier` 对表外单位声明（`千元`）与长条款块触发 3 处合法引用假阳性误杀**
+     - **文件**：`顺丰控股2024年报摘要.pdf`（Q06）、`山东省新建商品房买卖合同预售2025版.pdf`（Q07）
+     - **现象**：Q06 单位 `千元` 在表前文本块 `[C2]` 而不在表内 `[C1]`，回答写 `65,341,051千元 [C1]` 被报 `NUMERIC_MISMATCH_IN_SOURCE: 中文金额 千元 未在引用原文中锚定` 误杀 `[C1][C3]`；Q07 准确短答因跨页长块稀释 `fuzzy=0.500<0.550` 误杀唯一引用置 `uncited_answer=True`。
+     - **期望**：支持同页/同回答表头单位继承与长块局部窗口核验。
+     - **实际**：Q06 掉 2/3 引用，Q07 掉 1/1 引用。
+     - **复现步骤**：在 `mode="auto"` 下运行 Q06、Q07 查看 `citations[].drop_reason`。
+  9. **【P1 / `test3批`】财报清洗器未兼容百分比指标（`11.16%`）与无年份季度（`第一季度`），致顺丰写入 `UNKNOWN-PERIOD` 并漏抽 Q2–Q4**
+     - **文件**：`顺丰控股2024年报摘要.pdf`
+     - **现象**：ROE `11.16%` 触发 `TIER1_RULE: 无法解析金额文本：11.16%`；分季度表 `第一季度` 触发 `TIER1_RULE: 无法解析会计期间：第一季度` 写入 `UNKNOWN-PERIOD` 脏行并漏抽 Q2–Q4（致 Q06 SQL 仅返 1 行）。
+     - **期望**：支持 `%` 比率解析及结合文档报告期推导 `YYYY-Q1..Q4`。
+     - **实际**：ROE 失败、Q1 为 `UNKNOWN-PERIOD`、Q2–Q4 缺失。
+     - **复现步骤**：上传 `顺丰摘要` 查看 `financial_metrics_ledger` 与 `cleaning_lineage_logs`。
+  10. **【P2 / `test3批`】默认 `.env` 回退 `OCR_PROVIDER=stub`；16 页纯扫描 OCR 串行耗时 101s 且存在形近错字；空模板标签入甲乙方**
+      - **文件**：`黑龙江省家庭服务合同中介制2025版.pdf`
+      - **现象**：默认 `ocr_provider=stub` 仅产占位文本；启用 `gemini` 后 16 页全通过但耗时 `101.06 s`，存在 `丙方→两方`（P11）、`刁难→习难`（P9，透入 Q10 回答）、`□→口`（P16）误识；空白模板 `party_a/party_b` 抽成 `消费者（以下简称甲方）：` / `家庭服务机构（以下简称乙方）：` 且通过门控。
+      - **期望**：默认配置缺失真实 OCR 时告警；受控并发 OCR；过滤以冒号结尾的空栏标签。
+      - **实际**：如上实测。
+      - **复现步骤**：查默认 `ocr_provider`；设 `OCR_PROVIDER=gemini` 上传 `黑龙江合同` 查耗时、P9/P11/P16 切片与 `contract_ledger`。
+  11. **【P2 / `test3批`】`TIER2_GROUNDING` 对空格微差与 `2024年 ↔ 2024年度` 误报篡改；相对服务期未推算 `end_date`**
+      - **文件**：`天府百姓大舞台成都平原汇演政府采购合同.pdf`、`格力电器2024年报全文.pdf`、`美的集团2024年报全文.pdf`、`汶川县地下水水质监测政府采购合同.pdf`
+      - **现象**：天府 `payment_terms` `fuzzy=0.965` 仍因 1 个空格差异触发 `TIER2`；格力（2 条）与美的（6 条）`2024年度/2024年末` 对比表头 `2024年` 触发 `TIER2`；汶川“签订之日起1年”未推算 `end_date` 触发 `TIER1`。
+      - **期望**：锚定前统一空白归一化、同义期间放行、相对服务期提供推算提示。
+      - **实际**：合计产生 10 条非必要复核阻断。
+      - **复现步骤**：上传上述 4 份文档查看 `review_queue`。
+  12. **【P2 / `test3批`】Layer 2 拒答泄漏 `[UNANSWERABLE]` 内部标记；上游偶发超时直返 HTTP 502；跨合同 SQL 多轮冗余查询**
+      - **文件**：`华南师范大学差旅费管理办法2024版.pdf`（Q21/Q19）、跨合同台账（Q18/Q18b）
+      - **现象**：Q21 诚实拒答但文本以 `[UNANSWERABLE] ` 开头；Q19 首次遇 Gemini 超时直抛 HTTP 502（重试即通）；Q18 跑 3 次 SQL 耗 `19,549` Token、Q18b 跑 5 次近重复 SQL 耗 `32,617` Token / `24.7s`。
+      - **期望**：输出前剥离 `[UNANSWERABLE]`；优化 Agent SQL 查询策略减少盲猜 `LIKE`。
+      - **实际**：如上实测。
+      - **复现步骤**：运行 Q18/Q18b/Q19/Q21 查看响应体与 `trace`。
+- **全量修复与验证回执（2026-12-28，P0–P2 全部 12 项已修复；以下为本次定向复验实测数字，泛化能力仍须由后续全新未见批次检验）**：
+  - **P0（`T3-01`–`T3-03`，回归测试 [test_test3_p0_fixes.py](../tests/test_test3_p0_fixes.py)）**：
+    - `T3-01`：新增幂等迁移 [006_add_rejected_ledger_review_status.sql](../app/db/migrations/006_add_rejected_ledger_review_status.sql) 与 [models.py](../app/db/models.py) `'REJECTED'` 约束；[review/service.py](../app/services/review/service.py) 驳回后将台账置 `REJECTED`，禁止进入 `v_approved_*` 与 `structured_summary`。复验山东商品房 6 项全驳回后 `v_approved_contracts=0`、`structured_summary=0`、正文 60 切片正常可检。
+    - `T3-02`：[extractor.py](../app/services/extraction/extractor.py) 改为仅对来源块确为 `ocr_block` 的指标触发双采样，并新增三级主键对齐；[extract_report_dual_v1.txt](../configs/prompts/extract_report_dual_v1.txt) 强制输出 `entity_name`/`metric_name`/`fiscal_period`。复验顺丰摘要 `TIER3` 由 `26 → 0`，自动 `AUTO_APPROVED → INDEXED`。
+    - `T3-03`：默认上传上限在 [config.py](../app/config.py)、[.env.example](../.env.example)、[nginx.conf](../deploy/nginx.conf) 提升至 `30 MB`（Nginx `35m`）；[extraction/pipeline.py](../app/services/extraction/pipeline.py) 与 [index_manager.py](../app/services/retrieval/index_manager.py) 解耦 `NEEDS_REVIEW` 正文索引与台账审核。复验汶川 `10.36 MB` 默认上传 HTTP `202`，审核前即可 RAG 命中 11 点位（`2/2` 引用），同时 `v_approved_contracts=0` 零泄漏。
+  - **P1（`T3-04`–`T3-09`，回归测试 [test_test3_p1_fixes.py](../tests/test_test3_p1_fixes.py)）**：
+    - `T3-04`：[pdf_parser.py](../app/services/ingestion/pdf_parser.py) 增加 PDF `3 Tr` 隐藏 OCR 文字层检测（配合 `image_coverage >= 0.70`），复验汶川 8/8 页全部自动走 Gemini OCR，零乱码（13 切片）。
+    - `T3-05` & `T3-06`：[chunker.py](../app/services/ingestion/chunker.py) 严格按页边界封口并收紧 `第X条` 标题判定（长条款正文留存 `content`），[pdf_parser.py](../app/services/ingestion/pdf_parser.py) 过滤 `y0 >= 0.87` 的 `— N —` 页码，[index_manager.py](../app/services/retrieval/index_manager.py) 从已核准台账 `field_evidence` 回溯摘要页码与坐标。复验华南师大 12/12 页 0 残留 `— N —`、Q19 `3/3` 引用精确指向 `P5/P9/P4`；山东商品房 Q07（`P6`）/ Q08（`P35`）均精确命中 `1/1`。
+    - `T3-07`：新增幂等迁移 [007_refine_reporting_scope_view.sql](../app/db/migrations/007_refine_reporting_scope_view.sql)，合并主表标准指标（`营业收入`/`总资产`/`经营现金流` 等）归入 `consolidated`。
+    - `T3-08`：[citation_verifier.py](../app/services/retrieval/citation_verifier.py) 补齐 `千元`（`×1000`）单位换算、同页表头单位跨块继承与长导语剥离，消除顺丰 Q06 `千元` 数值误杀与山东 Q07 引用误杀。
+    - `T3-09`：[registry.py](../app/services/cleaning/registry.py)、[extraction/pipeline.py](../app/services/extraction/pipeline.py)、[extract_report_v1.txt](../configs/prompts/extract_report_v1.txt) 兼容百分比指标（`%`）与无年份季度（`第一..四季度 → YYYY-Q1..Q4`）。复验顺丰 0 条 `UNKNOWN-PERIOD`，`2024-Q1`–`2024-Q4` 四季完整入库。
+  - **P2（`T3-10`–`T3-12`，回归测试 [test_test3_p2_fixes.py](../tests/test_test3_p2_fixes.py)）**：
+    - `T3-10`：[ocr_router.py](../app/services/ingestion/ocr_router.py) 对 `GEMINI_API_KEY` 已配但 `OCR_PROVIDER=stub` 打印启动告警；[pdf_parser.py](../app/services/ingestion/pdf_parser.py) 新增受控并发 OCR（`ocr_max_concurrency=3`），黑龙江 16 页纯扫描总耗时由 `101.06 s` 降至 `31.26 s`（3.2× 加速）；[registry.py](../app/services/cleaning/registry.py) + [contract_rules.yaml](../configs/mappings/contract_rules.yaml) 新增 `reject_blank_template_label` 拦截空模板角色标签，复验黑龙江 `party_a=None` / `party_b=None`。
+    - `T3-11`：[gatekeeper.py](../app/services/cleaning/gatekeeper.py) 增加中文字/标点邻接空白归一化、序号点号（`1.预付款`）与小数点区分边界、会计期间同义词等价（`2024年 ↔ 2024年度/2024年末`，严防跨期间混同）及 `payment_terms` 紧邻切片（`±1`）跨块复核。复验天府合同 `fuzzy=1.000`、`review_count=0`，直接 `AUTO_APPROVED → INDEXED`（9.23 s）。
+    - `T3-12`：[citation_verifier.py](../app/services/retrieval/citation_verifier.py)、[rag_service.py](../app/services/retrieval/rag_service.py)、[runner.py](../app/services/agent/runner.py) 在同步 JSON、RAG SSE 流式与 Agent 模式下统一剥离 `[UNANSWERABLE]` 内部标记；[agent_system_v1.txt](../configs/prompts/agent_system_v1.txt) 与 [sql_schema_context_v1.txt](../configs/prompts/sql_schema_context_v1.txt) 引导合同台账首轮宽查询避免盲猜 `LIKE`。复验华南师大 Q21（同步 + SSE）零标记泄漏，跨合同 Q18 首轮即执行无 `LIKE` 宽查询（`SQL_ONLY`，`10.3 s`）。
+  - **全量质量门禁**：`ruff check app scripts eval tests` 0 错误；`pytest -q` **`499 passed, 0 failed`**。
+
+
+
