@@ -329,12 +329,19 @@ class ExtractionPipeline:
         try:
             engine = self.load_engine_for_category(doc_category)
             gatekeeper = ThreeTierGatekeeper(engine)
+            doc_fiscal_period = (
+                infer_document_fiscal_period(file_name)
+                if doc_category == "financial_report"
+                else None
+            )
             extraction_result = await self._extractor.extract_document(
                 doc_category=doc_category,
                 chunks=chunks,
                 is_scanned=is_scanned,
                 dual_sample_fields=engine.ruleset.gating_policy.dual_sample_fields,
                 field_aliases=engine.ruleset.field_aliases_map(),
+                doc_fiscal_period=doc_fiscal_period,
+                file_name=file_name,
             )
 
             final_doc_status = await self._persist_extraction_atomically(

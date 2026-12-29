@@ -19,6 +19,7 @@ from app.services.extraction.extractor import load_prompt_template
 from app.services.retrieval.citation_verifier import (
     CitationVerifier,
     is_layer2_unanswerable,
+    strip_unanswerable_markers,
     strip_unanswerable_prefix,
 )
 from app.services.retrieval.clients import ChatGenerationProvider
@@ -50,7 +51,7 @@ class _UnanswerableStreamFilter:
         if not delta:
             return ""
         if self._resolved:
-            return delta
+            return strip_unanswerable_markers(delta)
         self._buf += delta
         lstripped = self._buf.lstrip()
         if not lstripped:
@@ -222,6 +223,7 @@ class RAGService:
                     is_refused = False
                     refusal_layer = None
                     route_type = "RAG_ONLY"
+                    answer_text = strip_unanswerable_markers(answer_text)
 
                 if enable_citation_verify:
                     summary = self._verifier.verify(
@@ -422,7 +424,7 @@ class RAGService:
                 is_refused = False
                 refusal_layer = None
                 route_type = "RAG_ONLY"
-                answer_text = raw_answer_text
+                answer_text = strip_unanswerable_markers(raw_answer_text)
 
             summary = self._verifier.verify(
                 answer_text=answer_text,

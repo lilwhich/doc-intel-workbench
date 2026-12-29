@@ -18,6 +18,7 @@ _CITE_GROUP_RE = re.compile(r"\[(\s*C\d+(?:\s*[,，]\s*C\d+)*\s*)\]", re.IGNOREC
 _SINGLE_CITE_RE = re.compile(r"C(\d+)", re.IGNORECASE)
 _UNANSWERABLE_PREFIX_RE = re.compile(r"^\s*\[UNANSWERABLE\]", re.IGNORECASE)
 _UNANSWERABLE_STRIP_RE = re.compile(r"^\s*\[UNANSWERABLE\][\s:：\-—]*", re.IGNORECASE)
+_UNANSWERABLE_INLINE_RE = re.compile(r"\s*\[UNANSWERABLE\]\s*", re.IGNORECASE)
 _LAYER2_EMPTY_REFUSAL_FALLBACK = (
     "根据当前已索引的知识库文档，未找到足以支撑回答该问题的依据，无法提供准确答复。"
 )
@@ -41,8 +42,9 @@ _NUMERIC_LITERAL_RE = re.compile(
 _CN_PERCENT_RE = re.compile(r"百分之([零一二两三四五六七八九十百千点]+)")
 _CN_PERMILLE_RE = re.compile(r"千分之([零一二两三四五六七八九十百千点]+)")
 _CN_NUMERIC_RE = re.compile(
-    r"(?<![0-9一二两三四五六七八九十百千零第])"
-    r"([零一二两三四五六七八九十百千]+(?:点[零一二三四五六七八九]+)?)"
+    r"(?<![0-9一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟零第])"
+    r"([零一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]+"
+    r"(?:点[零一二三四五六七八九壹贰叁肆伍陆柒捌玖]+)?)"
     r"\s*(亿元|億元|百万元|百萬元|万元|萬元|千元|亿|億|万|萬|元"
     r"|年(?!度|内|初|底|末|中|报|份|来)|个月|天|日|晚|小时|倍|成|折)"
 )
@@ -125,8 +127,18 @@ def is_layer2_unanswerable(answer_text: str) -> bool:
 
 def strip_unanswerable_prefix(answer_text: str) -> str:
     """剥离 Layer 2 拒答内部标记 [UNANSWERABLE]，避免向终端用户透出协议前缀。"""
-    stripped = _UNANSWERABLE_STRIP_RE.sub("", answer_text or "", count=1).strip()
+    stripped = _UNANSWERABLE_STRIP_RE.sub("", answer_text or "", count=1)
+    stripped = _UNANSWERABLE_INLINE_RE.sub("", stripped).strip()
     return stripped or _LAYER2_EMPTY_REFUSAL_FALLBACK
+
+
+def strip_unanswerable_markers(answer_text: str) -> str:
+    """剥离多子问部分回答中残留的内部 [UNANSWERABLE] 标记，严禁向终端用户泄漏协议标签。"""
+    if not answer_text or "[unanswerable]" not in answer_text.lower():
+        return answer_text
+    cleaned = _UNANSWERABLE_INLINE_RE.sub("", answer_text)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return cleaned
 
 
 def _normalize_text(text: str) -> str:
@@ -186,17 +198,29 @@ _SOURCE_NUMBER_RE = re.compile(
 _CN_DIGITS: dict[str, int] = {
     "零": 0,
     "一": 1,
+    "壹": 1,
     "二": 2,
     "两": 2,
+    "贰": 2,
     "三": 3,
+    "叁": 3,
     "四": 4,
+    "肆": 4,
     "五": 5,
+    "伍": 5,
     "六": 6,
+    "陆": 6,
     "七": 7,
+    "柒": 7,
     "八": 8,
+    "捌": 8,
     "九": 9,
+    "玖": 9,
 }
-_CN_UNITS: dict[str, int] = {"十": 10, "百": 100, "千": 1000}
+_CN_UNITS: dict[str, int] = {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000}
+
+
+_CN_FORMAL_TO_SIMPLE = str.maketrans("壹贰叁肆伍陆柒捌玖拾佰仟", "一二三四五六七八九十百千")
 
 
 def _parse_cn_number(text: str) -> Decimal | None:
@@ -717,8 +741,12 @@ def _check_numeric_anchoring(
             ):
                 continue
             return False, f"中文金额 {phrase} 未在引用原文中锚定"
-        # 中文期限/倍数/成折（如 三年 / 五天 / 两倍）
+        # 中文期限/倍数/成折（如 三年 / 五天 / 两倍 / 三个月 ↔ 叁个月）
         if _contains_number(compact_source, plain_str, claim_sign=num_sign):
+            continue
+        simple_phrase = phrase.translate(_CN_FORMAL_TO_SIMPLE)
+        simple_source = compact_source.translate(_CN_FORMAL_TO_SIMPLE)
+        if simple_phrase in simple_source:
             continue
         return False, f"中文数值 {phrase} 未在引用原文中锚定"
 
@@ -727,6 +755,18 @@ def _check_numeric_anchoring(
     masked_claim = _CN_DATE_RE.sub(lambda m: " " * len(m.group(0)), masked_claim)
     masked_claim = _PERCENT_RE.sub(lambda m: " " * len(m.group(0)), masked_claim)
     masked_claim = _CODE_TOKEN_RE.sub(lambda m: " " * len(m.group(0)), masked_claim)
+
+    # 兼容半年度报告中“本报告期末/半年度/H1”表述等价“YYYY年6月末”或“6月末”
+    # 仅在来源/元数据明确含半年度语义时豁免对应“6月末”中的月份数字 6
+    has_h1_semantic = bool(
+        re.search(r"半年度|半年报|上半年|20\d{2}-?H1", f"{compact_source}\n{compact_meta}", re.I)
+    )
+    if has_h1_semantic:
+        masked_claim = re.sub(
+            r"(?<=年)6(?=月末|月底)|(?<![\d.])6(?=月末|月底)",
+            " ",
+            masked_claim,
+        )
 
     def _check_clause_ref(m: re.Match[str]) -> str:
         clause_no = m.group(1)
@@ -757,6 +797,20 @@ def _check_numeric_anchoring(
             continue
 
         if _number_matches_source(plain, unit, compact_source, claim_sign=num_sign):
+            continue
+        # 兼容 PDF 序号粘连长编号（如 `1.11000025210200146705-XM001`）：
+        # 仅针对 >= 10 位纯整数编号，允许其紧跟单数字序号点 `1.` 出现，防小数子串误放行。
+        if (
+            not unit
+            and num_sign == 1
+            and plain.isdigit()
+            and len(plain) >= 10
+            and re.search(
+                r"(?:^|[^\d])[1-9]\." + re.escape(plain) + r"(?!\d)",
+                compact_source,
+            )
+            is not None
+        ):
             continue
         bt = _claim_base_and_tolerance(raw_num, unit, sign=num_sign)
         if bt is not None and (

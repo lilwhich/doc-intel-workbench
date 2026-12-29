@@ -38,6 +38,7 @@ from app.services.extraction.extractor import load_prompt_template
 from app.services.retrieval.citation_verifier import (
     CitationVerifier,
     is_layer2_unanswerable,
+    strip_unanswerable_markers,
     strip_unanswerable_prefix,
 )
 from app.services.retrieval.hybrid_retriever import HybridRetriever
@@ -669,6 +670,7 @@ class AgentRunner:
             route_type = "RAG_ONLY"
 
         # 3. 共享文档证据池确定性引用核验；纯 SQL_ONLY 无文档块时不误报 uncited_answer
+        answer_text = strip_unanswerable_markers(answer_text)
         if len(state.evidence_pool) > 0:
             summary = self._verifier.verify(
                 answer_text=answer_text,

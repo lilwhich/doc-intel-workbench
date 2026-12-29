@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
@@ -370,15 +371,29 @@ class ReviewService:
             operator=payload.operator,
             vector_synced=False,
         )
+        review_field_name = review.field_name
         session.add(audit)
-        await session.flush()
-
-        ledger_review_status, doc_status, remaining_doc_open = await self._converge_statuses(
-            session=session,
-            review=review,
-            current_ledger_status=ledger_review_status,
-        )
-        await session.commit()
+        try:
+            await session.flush()
+            ledger_review_status, doc_status, remaining_doc_open = await self._converge_statuses(
+                session=session,
+                review=review,
+                current_ledger_status=ledger_review_status,
+            )
+            await session.commit()
+        except IntegrityError as exc:
+            await session.rollback()
+            err_detail = str(getattr(exc, "orig", exc))
+            constraint_hint = (
+                "uq_financial_metrics_unique"
+                if "uq_financial_metrics_unique" in err_detail
+                else "unique_constraint"
+            )
+            raise ConflictError(
+                "修改后的字段值与同文档现有台账记录唯一键冲突"
+                "（如 report 的实体/会计期间/指标名重复），请先修正冲突记录或按倒序调整",
+                details={"constraint": constraint_hint, "field_name": review_field_name},
+            ) from exc
 
         if remaining_doc_open == 0 and self._post_review_sync_hook is not None:
             try:
@@ -485,15 +500,29 @@ class ReviewService:
             operator=payload.operator,
             vector_synced=False,
         )
+        review_field_name = review.field_name
         session.add(audit)
-        await session.flush()
-
-        ledger_review_status, doc_status, remaining_doc_open = await self._converge_statuses(
-            session=session,
-            review=review,
-            current_ledger_status=ledger_review_status,
-        )
-        await session.commit()
+        try:
+            await session.flush()
+            ledger_review_status, doc_status, remaining_doc_open = await self._converge_statuses(
+                session=session,
+                review=review,
+                current_ledger_status=ledger_review_status,
+            )
+            await session.commit()
+        except IntegrityError as exc:
+            await session.rollback()
+            err_detail = str(getattr(exc, "orig", exc))
+            constraint_hint = (
+                "uq_financial_metrics_unique"
+                if "uq_financial_metrics_unique" in err_detail
+                else "unique_constraint"
+            )
+            raise ConflictError(
+                "修改后的字段值与同文档现有台账记录唯一键冲突"
+                "（如 report 的实体/会计期间/指标名重复），请先修正冲突记录或按倒序调整",
+                details={"constraint": constraint_hint, "field_name": review_field_name},
+            ) from exc
 
         if remaining_doc_open == 0 and self._post_review_sync_hook is not None:
             try:

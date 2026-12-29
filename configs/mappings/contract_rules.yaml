@@ -25,6 +25,7 @@ fields:
     cleaners:
       - strip_whitespace
       - to_upper_ascii
+      - reject_incomplete_contract_no
     validators:
       - type: regex
         pattern: "^[A-Z0-9][A-Z0-9\\-_/.]{1,63}$"

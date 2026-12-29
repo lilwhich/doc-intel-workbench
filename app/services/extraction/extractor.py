@@ -305,6 +305,8 @@ class StructuredExtractor:
         is_scanned: bool = False,
         dual_sample_fields: list[str] | None = None,
         field_aliases: dict[str, list[str]] | None = None,
+        doc_fiscal_period: str | None = None,
+        file_name: str | None = None,
     ) -> DocumentExtractionResult:
         if doc_category not in {"contract", "financial_report"}:
             raise ExtractionError(f"文档类别 {doc_category} 不支持结构化台账抽取")
@@ -389,7 +391,16 @@ class StructuredExtractor:
         primary_template = load_prompt_template(
             self._settings.prompts_dir, self._settings.report_prompt_file
         )
-        primary_prompt = primary_template.format(chunks_text=chunks_text)
+        prompt_chunks_text = chunks_text
+        if doc_fiscal_period:
+            anchor_note = (
+                f"【文档基准报告期锚点】基准报告期：{doc_fiscal_period}"
+                + (f"（文件名：{file_name}）" if file_name else "")
+                + "。若表格列头仅写“本报告期 / 本报告期末 / 上年同期 / 上年度末”且未显式标注年份，"
+                "请优先原样照录表头相对期间词面（严禁凭记忆猜错年份）。\n\n"
+            )
+            prompt_chunks_text = anchor_note + chunks_text
+        primary_prompt = primary_template.format(chunks_text=prompt_chunks_text)
         first_call = await self._llm_client.generate_structured(
             prompt=primary_prompt,
             response_model=LLMReportExtractionOutput,

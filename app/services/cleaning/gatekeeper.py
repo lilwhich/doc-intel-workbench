@@ -94,12 +94,14 @@ class RecordGateResult(BaseModel):
 
 def _normalize_for_grounding(text: str) -> str:
     """
-    轻度归一化空白（含 \r\n/\n 跨行拆分及中文字与标点邻接空格）、全半角及金融繁简折叠，
-    仅用于原文锚定比对，解决跨行季度表头（如 2024年\\n第一季度）拆行误报。
+    轻度归一化空白（含 \r\n/\n 跨行拆分及中文字与标点邻接空格）、Markdown 表格竖线与分隔线、
+    全半角及金融繁简折叠，仅用于原文锚定比对，解决跨行季度表头与表格竖线导致的 TIER2 假告警。
     """
     nfkc = to_simplified_finance(unicodedata.normalize("NFKC", text))
-    # 先显式折叠跨行换行符，再压缩连续空白并移除紧邻中文/标点的多余空格
-    single_line = re.sub(r"[\r\n]+", " ", nfkc)
+    # 剥离 Markdown 表格竖线与水平分隔符（---），避免表内摘录因不含 `|` 被拉低模糊分
+    no_md_pipes = re.sub(r"[|｜]+", " ", nfkc)
+    no_md_pipes = re.sub(r"(?m)^\s*:?-{2,}:?\s*(?::?-{2,}:?\s*)*$", " ", no_md_pipes)
+    single_line = re.sub(r"[\r\n]+", " ", no_md_pipes)
     collapsed = re.sub(r"\s+", " ", single_line).strip()
     return _CJK_ADJACENT_SPACE_RE.sub("", collapsed)
 

@@ -382,6 +382,16 @@ def to_upper_ascii(value: str) -> str:
     return re.sub(r"\s+", "", value).upper()
 
 
+def reject_incomplete_contract_no(value: str) -> str:
+    """拒绝空白合同范本中未填写完整的编号前缀（如“ZCB2024-”），防止脏编号落入台账。"""
+    cleaned = strip_whitespace(value)
+    if not cleaned:
+        raise ValueError("合同编号为空")
+    if cleaned.endswith(("-", "_", "/", "—")):
+        raise ValueError(f"合同编号不完整（疑似空白范本前缀）：{value}")
+    return cleaned
+
+
 def _parse_chinese_integer_to_decimal(text: str) -> Decimal:
     """借助 cn2an 将中文大写/小写整数安全转为精确 Decimal（严禁使用 float）。"""
     normalized = text.replace("〇", "零").replace("萬", "万").replace("億", "亿")
@@ -611,6 +621,9 @@ _RELATIVE_CURRENT_PERIODS = frozenset(
     {"本报告期", "本报告期末", "报告期", "报告期末", "本期", "本期末"}
 )
 _RELATIVE_PRIOR_FY_PERIODS = frozenset({"上年度末", "上年期末", "上年末", "上年度"})
+_RELATIVE_PRIOR_SAME_PERIODS = frozenset(
+    {"上年同期", "去年同期", "上期同期", "上一年同期", "上一年度同期"}
+)
 
 
 def infer_document_fiscal_period(file_name: str) -> str | None:
@@ -640,7 +653,7 @@ _YEARLESS_QUARTER_RE = re.compile(
 
 def resolve_relative_fiscal_period(raw_period: str | None, doc_period: str | None) -> str | None:
     """
-    将“本报告期/本报告期末/上年度末”及无年份季度标签（“第一季度”..“第四季度”、“Q1”..“Q4”）
+    将“本报告期/本报告期末/上年度末/上年同期”及无年份季度标签（“第一季度”..“第四季度”、“Q1”..“Q4”）
     基于文档基准报告期做确定性归一化。
     """
     if not raw_period or not doc_period:
@@ -648,14 +661,19 @@ def resolve_relative_fiscal_period(raw_period: str | None, doc_period: str | Non
     compact = re.sub(r"\s+", "", raw_period)
     if compact in _RELATIVE_CURRENT_PERIODS:
         return doc_period
-    m_year = re.match(r"^(\d{4})-", doc_period)
-    if compact in _RELATIVE_PRIOR_FY_PERIODS and m_year:
-        return f"{int(m_year.group(1)) - 1}-FY"
-    m_q = _YEARLESS_QUARTER_RE.fullmatch(compact)
-    if m_q and m_year:
-        q_raw = m_q.group(1) or m_q.group(2)
-        if q_raw and q_raw in _QUARTER_MAP:
-            return f"{m_year.group(1)}-{_QUARTER_MAP[q_raw]}"
+    m_year = re.match(r"^(\d{4})-(.+)$", doc_period)
+    if m_year:
+        year_num = int(m_year.group(1))
+        period_suffix = m_year.group(2)
+        if compact in _RELATIVE_PRIOR_FY_PERIODS:
+            return f"{year_num - 1}-FY"
+        if compact in _RELATIVE_PRIOR_SAME_PERIODS:
+            return f"{year_num - 1}-{period_suffix}"
+        m_q = _YEARLESS_QUARTER_RE.fullmatch(compact)
+        if m_q:
+            q_raw = m_q.group(1) or m_q.group(2)
+            if q_raw and q_raw in _QUARTER_MAP:
+                return f"{year_num}-{_QUARTER_MAP[q_raw]}"
     return None
 
 
@@ -843,6 +861,7 @@ CLEANER_REGISTRY: dict[str, CleanerFunc] = {
     "normalize_cn_brackets": normalize_cn_brackets,
     "to_simplified_finance": to_simplified_finance,
     "reject_blank_template_label": reject_blank_template_label,
+    "reject_incomplete_contract_no": reject_incomplete_contract_no,
     "reject_generic_financial_entity": reject_generic_financial_entity,
     "to_upper_ascii": to_upper_ascii,
     "parse_cn_or_numeric_amount": parse_cn_or_numeric_amount,

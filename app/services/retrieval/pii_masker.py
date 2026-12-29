@@ -59,6 +59,9 @@ _ID_CARD_CANDIDATE_RE = re.compile(
 _PHONE_CANDIDATE_RE = re.compile(
     r"(?<![A-Za-z0-9.,])1[3-9]\d(?:[ -]?\d){8}(?![A-Za-z0-9]|\.\d|,\d)"
 )
+_LANDLINE_CANDIDATE_RE = re.compile(
+    r"(?<![A-Za-z0-9.,])(?:[(（]0\d{2,3}[)）]\s?|0\d{2,3}[- ])\d{7,8}(?![A-Za-z0-9]|\.\d|,\d)"
+)
 _BANK_CANDIDATE_RE = re.compile(
     r"(?<![A-Za-z0-9.,])\d(?:[ -]?\d){11,21}(?![A-Za-z0-9]|\.\d|,\d)"
 )
@@ -160,6 +163,22 @@ def _mask_with_offset(
         if _is_excluded_non_pii_span(full_text, s, e, _PHONE_ANCHOR_RE):
             continue
         accepted.append((s, e, "phone", f"*******{digits[-4:]}"))
+
+    # 2b. 中国固定电话/座机号（区号 + 7~8 位号码，保留区号与后 4 位）
+    for m in _LANDLINE_CANDIDATE_RE.finditer(full_text):
+        s, e = m.start(), m.end()
+        if s < mask_from_offset or _overlaps_existing(s, e):
+            continue
+        if not _has_anchor_in_window(full_text, s, e, _PHONE_ANCHOR_RE):
+            continue
+        if _is_excluded_non_pii_span(full_text, s, e, _PHONE_ANCHOR_RE):
+            continue
+        raw = m.group(0)
+        m_parts = re.match(r"^([(（]?0\d{2,3}[)）]?[- ]?)(\d{7,8})$", raw)
+        if not m_parts:
+            continue
+        prefix_area, local_num = m_parts.group(1), m_parts.group(2)
+        accepted.append((s, e, "phone", f"{prefix_area}****{local_num[-4:]}"))
 
     # 3. 12-22 位银行账号（支持单个空格或连字符分隔）
     for m in _BANK_CANDIDATE_RE.finditer(full_text):
@@ -297,7 +316,12 @@ class StreamingPIIMasker:
         # 2. 已收口但未命中前置锚词的候选敏感号段：距尾部 < hold_window 时扣留以等后置锚词
         combined = self._history + pending
         offset = len(self._history)
-        for pattern in (_ID_CARD_CANDIDATE_RE, _PHONE_CANDIDATE_RE, _BANK_CANDIDATE_RE):
+        for pattern in (
+            _ID_CARD_CANDIDATE_RE,
+            _PHONE_CANDIDATE_RE,
+            _LANDLINE_CANDIDATE_RE,
+            _BANK_CANDIDATE_RE,
+        ):
             for m in pattern.finditer(combined):
                 if m.start() < offset:
                     continue
