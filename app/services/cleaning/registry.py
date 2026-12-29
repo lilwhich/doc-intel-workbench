@@ -101,6 +101,7 @@ _FINANCE_TRAD_TO_SIMP_PAIRS: tuple[tuple[str, str], ...] = (
     ("難", "难"), ("靜", "静"), ("響", "响"), ("頂", "顶"), ("順", "顺"), ("須", "须"),
     ("顧", "顾"), ("風", "风"), ("馬", "马"), ("駐", "驻"), ("駕", "驾"), ("驅", "驱"),
     ("鬥", "斗"), ("鮮", "鲜"), ("黨", "党"), ("齊", "齐"), ("齡", "龄"), ("龐", "庞"),
+    ("個", "个"),
 )
 _FINANCE_TRAD_TO_SIMP_TABLE = str.maketrans(dict(_FINANCE_TRAD_TO_SIMP_PAIRS))
 
@@ -612,13 +613,23 @@ def detect_table_context_monetary_unit(text: str | None) -> tuple[Decimal, str] 
 
 _DOC_HALF_YEAR_RE = re.compile(r"(20\d{2})\s*年?\s*(?:半年度报告|半年报|半年度|中报|中期报告|H1)")
 _DOC_QUARTER_RE = re.compile(
-    r"(20\d{2})\s*年?\s*(?:第?([1-4一二三四])季度|[-_]?Q([1-4]))",
+    r"(20\d{2})\s*年?\s*(?:第?([1-4一二三四])季(?:度|报)|[-_]?Q([1-4]))",
     re.IGNORECASE,
 )
 _DOC_ANNUAL_RE = re.compile(r"(20\d{2})\s*年?\s*(?:年度报告|年报|年度|FY)", re.IGNORECASE)
 
 _RELATIVE_CURRENT_PERIODS = frozenset(
     {"本报告期", "本报告期末", "报告期", "报告期末", "本期", "本期末"}
+)
+_RELATIVE_YTD_PERIODS = frozenset(
+    {
+        "年初至报告期末",
+        "年初至本报告期末",
+        "本年初至报告期末",
+        "年初至报告期期末",
+        "前三季度",
+        "首三季度",
+    }
 )
 _RELATIVE_PRIOR_FY_PERIODS = frozenset({"上年度末", "上年期末", "上年末", "上年度"})
 _RELATIVE_PRIOR_SAME_PERIODS = frozenset(
@@ -627,8 +638,8 @@ _RELATIVE_PRIOR_SAME_PERIODS = frozenset(
 
 
 def infer_document_fiscal_period(file_name: str) -> str | None:
-    """从财报文件名确定性推断唯一基准报告期（半年度/季度优先于年度，避免“2024年半年度”误判）。"""
-    compact = re.sub(r"\s+", "", file_name or "")
+    """从财报文件名确定性推断唯一基准报告期（兼容繁简体及一季报/三季报；半年度/季度优先于年度）。"""
+    compact = re.sub(r"\s+", "", to_simplified_finance(file_name or ""))
     if not compact:
         return None
     m_h1 = _DOC_HALF_YEAR_RE.search(compact)
@@ -653,18 +664,23 @@ _YEARLESS_QUARTER_RE = re.compile(
 
 def resolve_relative_fiscal_period(raw_period: str | None, doc_period: str | None) -> str | None:
     """
-    将“本报告期/本报告期末/上年度末/上年同期”及无年份季度标签（“第一季度”..“第四季度”、“Q1”..“Q4”）
-    基于文档基准报告期做确定性归一化。
+    将“本报告期/本报告期末/年初至报告期末/上年度末/上年同期”及无年份季度标签（“第一季度”..“第四季度”、“Q1”..“Q4”）
+    基于文档基准报告期做确定性归一化（兼容繁体输入）。
     """
     if not raw_period or not doc_period:
         return None
-    compact = re.sub(r"\s+", "", raw_period)
+    compact = re.sub(r"\s+", "", to_simplified_finance(raw_period))
     if compact in _RELATIVE_CURRENT_PERIODS:
         return doc_period
     m_year = re.match(r"^(\d{4})-(.+)$", doc_period)
     if m_year:
         year_num = int(m_year.group(1))
         period_suffix = m_year.group(2)
+        if compact in _RELATIVE_YTD_PERIODS:
+            if period_suffix == "Q3":
+                return f"{year_num}-9M"
+            if period_suffix in {"H1", "Q1", "FY"}:
+                return f"{year_num}-{period_suffix}"
         if compact in _RELATIVE_PRIOR_FY_PERIODS:
             return f"{year_num - 1}-FY"
         if compact in _RELATIVE_PRIOR_SAME_PERIODS:
@@ -776,7 +792,7 @@ def normalize_fiscal_period(value: str) -> str:
       YYYY年3月31日 -> YYYY-Q1, YYYY年9月30日 -> YYYY-Q3（兼容 - / .）
     - 2026年03月 / 2026-03 -> 2026-03
     """
-    text = re.sub(r"\s+", "", value).upper()
+    text = re.sub(r"\s+", "", to_simplified_finance(value)).upper()
     if not text:
         raise ValueError("会计期间为空")
 
@@ -795,6 +811,16 @@ def normalize_fiscal_period(value: str) -> str:
             if period_suffix is None:
                 raise ValueError(f"非季末/半年度末/年末普通日期不能作为会计期间：{value}")
             return f"{year}-{period_suffix}"
+
+    # 前三季度 / 9M（含 2025年前三季度、2025年1-9月、2025-9M、2025Q1-Q3、截至2025年9月30日止九个月）
+    ytd9 = re.fullmatch(
+        r"(?:(\d{4})(?:年前三季度|年首三季度|年1[-~至到]9月|年截至9月30日止九个月|[-_/]?9M|[-_/]?Q1[-~_]Q3)"
+        r"|截至(\d{4})年9月30日止九个月)",
+        text,
+    )
+    if ytd9:
+        year = ytd9.group(1) or ytd9.group(2)
+        return f"{year}-9M"
 
     # 季度：2026年第一季度 / 2026年1季度 / 2026Q1 / 2026-Q1
     q_cn = re.fullmatch(r"(\d{4})年?第?([1-4一二三四壹贰叁肆])季度?", text)

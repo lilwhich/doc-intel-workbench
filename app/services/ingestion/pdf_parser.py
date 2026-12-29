@@ -309,6 +309,62 @@ def _is_valid_borderless_table(grid: list[list[str]]) -> bool:
     )
 
 
+def _extract_fitz_borderless_tables(
+    fitz_page: fitz.Page,
+    page_num: int,
+) -> list[_ExtractedTable]:
+    """
+    面向无任何矢量线条/矩形的纯文本对齐财报表格（如部分港股繁体季报/年报公告）的受门控回退：
+    调用 PyMuPDF `find_tables()` 检测对齐表格，并经 `_is_valid_borderless_table` 严格过滤，
+    仅保留合法数值表并归一化 bbox 至展示页面坐标系。
+    """
+    rect = fitz_page.rect
+    f_width = float(rect.width)
+    f_height = float(rect.height)
+    if f_width <= 0 or f_height <= 0:
+        return []
+    origin_x = float(rect.x0)
+    origin_y = float(rect.y0)
+
+    try:
+        finder = fitz_page.find_tables()
+    except Exception:
+        return []
+
+    results: list[_ExtractedTable] = []
+    for table in getattr(finder, "tables", None) or ():
+        tb_raw = getattr(table, "bbox", None)
+        if not tb_raw or len(tb_raw) != 4:
+            continue
+        norm_tb = normalize_bbox(
+            page_num,
+            float(tb_raw[0]),
+            float(tb_raw[1]),
+            float(tb_raw[2]),
+            float(tb_raw[3]),
+            f_width,
+            f_height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+        )
+        if norm_tb is None:
+            continue
+        try:
+            raw_grid = table.extract() or []
+        except Exception:
+            continue
+        grid = [
+            [sanitize_md_cell(str(cell or "")) for cell in row]
+            for row in raw_grid
+            if row is not None
+        ]
+        non_empty_rows = [r for r in grid if any(cell for cell in r)]
+        if not _is_valid_borderless_table(non_empty_rows):
+            continue
+        results.append(_ExtractedTable(bbox=norm_tb, grid=non_empty_rows))
+    return results
+
+
 @dataclass
 class _ExtractedTable:
     bbox: BBox
@@ -918,6 +974,17 @@ def _parse_electronic_page(
                 raw_extracted_tables.append(
                     _ExtractedTable(bbox=norm_tb, grid=non_empty_rows)
                 )
+
+        # 二级受门控回退：部分港股/繁体公告财报连水平横线也缺失（lines=0, rects=0），
+        # 仅在仍未抽到任何表格且满足同一财务表门控时，回退至 PyMuPDF 对齐表格检测
+        if (
+            not raw_extracted_tables
+            and _should_try_borderless_table_fallback(
+                raw_page_text,
+                doc_category=doc_category,
+            )
+        ):
+            raw_extracted_tables.extend(_extract_fitz_borderless_tables(fitz_page, page_num))
     finally:
         filtered_page.flush_cache()
 

@@ -16,6 +16,7 @@ from app.services.cleaning.engine import (
 )
 from app.services.cleaning.registry import (
     normalize_fiscal_period,
+    resolve_relative_fiscal_period,
     to_simplified_finance,
 )
 
@@ -39,7 +40,9 @@ _CJK_ADJACENT_SPACE_RE = re.compile(
 )
 _SOURCE_FISCAL_PERIOD_RE = re.compile(
     r"(?:"
-    r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]?"
+    r"截至\d{4}\s*年\s*9\s*月\s*30\s*日止九个月"
+    r"|\d{4}\s*(?:年前三季度|年首三季度|年1[-~至到]9月|[-_/]?9M|[-_/]?Q1[-~_]Q3)"
+    r"|\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]?"
     r"|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}"
     r"|\d{4}\s*(?:年半年度末|年半年度|年中报末|年中报|年上半年末|年上半年|年中期|"
     r"年下半年|上半年末|上半年|半年度末|半年度|下半年)"
@@ -48,6 +51,16 @@ _SOURCE_FISCAL_PERIOD_RE = re.compile(
     r"|FY[-_/]?\d{4}"
     r"|\d{4}\s*年\s*\d{1,2}\s*月"
     r"|\d{4}\s*(?:年年度|年度|年报|年末|年底|年期末|年)"
+    r")",
+    re.IGNORECASE,
+)
+# 仅放行“本年明确单向映射”的无年份相对/季度表头（严禁纳入上年同期/上年度末，防止跨年错抽绕过 TIER2）
+_SOURCE_CURRENT_RELATIVE_PERIOD_RE = re.compile(
+    r"(?:"
+    r"本?年初至本?报告期期?末|年初至报告期期?末|前三季度|首三季度"
+    r"|本报告期末?|报告期末?"
+    r"|第?[1-4一二三四壹贰叁肆]季度?"
+    r"|(?<![A-Za-z0-9])Q[1-4](?![A-Za-z0-9])"
     r")",
     re.IGNORECASE,
 )
@@ -106,19 +119,32 @@ def _normalize_for_grounding(text: str) -> str:
     return _CJK_ADJACENT_SPACE_RE.sub("", collapsed)
 
 
-def _is_fiscal_period_anchored(raw_value: str, combined_source: str) -> bool:
+def _is_fiscal_period_anchored(
+    raw_value: str,
+    combined_source: str,
+    *,
+    doc_fiscal_period: str | None = None,
+) -> bool:
     """
     针对 fiscal_period 字段的确定性同义期间锚定校验：
-    允许原文表头“2024年/2024年末/2024-FY”与抽取“2024年12月31日/2024年度”等在标准化期间
-    完全一致时放行（含 12月31日↔FY、6月30日↔H1、3月31日↔Q1、9月30日↔Q3 双向等价，
-    以及跨行拆行表头如 2024年\\n第一季度 ↔ 2024年第一季度 / 2024-Q1），
-    严禁跨期间混同（例如“2024年6月30日”仅归一化为 2024-H1，不会匹配 2024-FY）。
+    1. 允许原文带年份表头“2024年/2024年末/2024-FY”与抽取“2024年12月31日/2024年度”等在标准化期间
+       完全一致时放行（含 12月31日↔FY、6月30日↔H1、3月31日↔Q1、9月30日↔Q3 双向等价）；
+    2. 当提供文档基准报告期 doc_fiscal_period（如 2024-FY / 2025-Q3）时，允许无年份本年表头
+       （如“第一季度”..“第四季度”、“本报告期”、“年初至报告期末”）经确定性相对期间解析后
+       与目标标准化期间完全一致时放行；
+    3. 严禁放行“上年同期/上年度末”跨年回退，确保无年表头被错抽为早一年时仍 100% 触发 TIER2 拦截。
     """
     norm_raw = _normalize_for_grounding(raw_value)
     try:
         target_period = normalize_fiscal_period(norm_raw)
     except ValueError:
-        return False
+        if doc_fiscal_period:
+            resolved_raw = resolve_relative_fiscal_period(norm_raw, doc_fiscal_period)
+            if resolved_raw is None:
+                return False
+            target_period = resolved_raw
+        else:
+            return False
 
     norm_source = _normalize_for_grounding(combined_source)
     for match in _SOURCE_FISCAL_PERIOD_RE.finditer(norm_source):
@@ -128,6 +154,13 @@ def _is_fiscal_period_anchored(raw_value: str, combined_source: str) -> bool:
                 return True
         except ValueError:
             continue
+
+    if doc_fiscal_period:
+        for match in _SOURCE_CURRENT_RELATIVE_PERIOD_RE.finditer(norm_source):
+            resolved_cand = resolve_relative_fiscal_period(match.group(0), doc_fiscal_period)
+            if resolved_cand is not None and resolved_cand == target_period:
+                return True
+
     return False
 
 
@@ -246,6 +279,7 @@ def _is_raw_value_anchored(
     *,
     field_name: str = "",
     full_doc_text: str = "",
+    doc_fiscal_period: str | None = None,
 ) -> bool:
     """
     双重防造假校验：
@@ -263,7 +297,9 @@ def _is_raw_value_anchored(
     # 0. 针对会计期间字段的确定性同义期间锚定优先核验（兼容 2024年12月31日 <-> 2024-FY / 2024年末、
     #    2024年6月30日 <-> 2024-H1、2024年3月31日 <-> 2024-Q1、2024年9月30日 <-> 2024-Q3），
     #    避免因“12/31”未在“2024年末/2024年”字面出现而被 Step 1 误杀；跨年/跨期仍严格拒绝。
-    if field_name == "fiscal_period" and _is_fiscal_period_anchored(raw_value, combined_source):
+    if field_name == "fiscal_period" and _is_fiscal_period_anchored(
+        raw_value, combined_source, doc_fiscal_period=doc_fiscal_period
+    ):
         return True
 
     # 1. 数字串严格边界锚定（严禁靠子串、编辑距离或组合拆分蒙混数字篡改）
@@ -282,7 +318,9 @@ def _is_raw_value_anchored(
         return True
 
     # 3. 针对会计期间字段的确定性同义期间锚定（如 2024年 <-> 2024年度 / 2024年末）
-    if field_name == "fiscal_period" and _is_fiscal_period_anchored(raw_value, combined_source):
+    if field_name == "fiscal_period" and _is_fiscal_period_anchored(
+        raw_value, combined_source, doc_fiscal_period=doc_fiscal_period
+    ):
         return True
 
     # 4. 仅针对非数值标签字段 entity_name / metric_name 的组合核心词校验
@@ -343,6 +381,7 @@ class ThreeTierGatekeeper:
         cleaning_result: RecordCleaningResult,
         anchored_fields: list[AnchoredFieldExtraction],
         all_chunks: list[ChunkSourceRef],
+        doc_fiscal_period: str | None = None,
     ) -> RecordGateResult:
         # 将 anchored_fields 按标准字段名索引（与 cleaning_engine 的别名归一一致）
         anchored_by_field: dict[str, AnchoredFieldExtraction] = {}
@@ -381,6 +420,7 @@ class ThreeTierGatekeeper:
                 anchored=anchored,
                 all_chunks=all_chunks,
                 extra_tier1_reasons=extra_t1,
+                doc_fiscal_period=doc_fiscal_period,
             )
             evaluations[field_name] = evaluation
             if evaluation.review_candidate is not None:
@@ -401,6 +441,7 @@ class ThreeTierGatekeeper:
         anchored: AnchoredFieldExtraction | None,
         all_chunks: list[ChunkSourceRef],
         extra_tier1_reasons: list[str],
+        doc_fiscal_period: str | None = None,
     ) -> FieldGateEvaluation:
         triggered_tiers: list[TriggerTier] = []
         reasons: list[str] = []
@@ -514,6 +555,7 @@ class ThreeTierGatekeeper:
                 anchor_source,
                 field_name=field_name,
                 full_doc_text=full_doc_text,
+                doc_fiscal_period=doc_fiscal_period,
             ):
                 if "TIER2_GROUNDING" not in triggered_tiers:
                     triggered_tiers.append("TIER2_GROUNDING")

@@ -30,8 +30,13 @@ BorderlinePolicy = Literal["fast", "conservative_slow"]
 # 而涉及政策/状态词面的强特征（_POLICY_SENSITIVE_STRONG_KEYS）在纯条款原文查询中会被抑制。
 _STRONG_PATTERNS: dict[str, re.Pattern[str]] = {
     "calc_explicit": re.compile(
-        r"计算器|算一下|算出|折算|同比|环比|差额|增幅|降幅|增长率|增长额|增长了多少"
+        r"计算器|算一下|算出|折算|换算|同比|环比|差额|增幅|降幅|增长率|增长额|增长了多少"
         r"|变动额|变动率|毛利|资产负债率|杠杆率|高出|多出|相差|多少倍|几倍|倍数"
+    ),
+    "multi_entity_compare": re.compile(
+        r"(?:对比|比较|横向对比|横向比较)[^。？?]{0,60}"
+        r"(?:营业收入|营收|净利润|归母|扣非|总资产|净资产|股东权益|总负债|现金流"
+        r"|合同金额|中标金额|预算金额|最高限价|毛利率|净利率|ROE|EPS|每股收益|财务指标|业绩)"
     ),
     "colloquial_math": re.compile(
         r"乘以|除以|加上|减去|加起来|相加|相减|相乘|相除|占几成|占百分之多少|均价|平均每"
@@ -66,7 +71,14 @@ _STRONG_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 _COMPUTE_STRONG_KEYS: frozenset[str] = frozenset(
-    {"calc_explicit", "colloquial_math", "implicit_comparison", "stat_aggregate", "scenario_calc"}
+    {
+        "calc_explicit",
+        "multi_entity_compare",
+        "colloquial_math",
+        "implicit_comparison",
+        "stat_aggregate",
+        "scenario_calc",
+    }
 )
 _POLICY_SENSITIVE_STRONG_KEYS: frozenset[str] = frozenset(
     {"ledger_lookup", "cross_source", "colloquial_status"}
