@@ -11,15 +11,105 @@ CleanerFunc = Callable[[str], str]
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _CURRENCY_PREFIX_RE = re.compile(
-    r"^(?:人民币|RMB|CNY|USD|EUR|HKD|JPY|US\$|HK\$|[¥￥$€])+\s*",
+    r"^(?:人民币|人民幣|RMB|CNY|USD|EUR|HKD|JPY|US\$|HK\$|[¥￥$€])+\s*",
     re.IGNORECASE,
 )
-_CURRENCY_SUFFIX_RE = re.compile(r"(?:人民币|RMB|CNY|元整|圆整|元正|圆正|元|圆)$", re.IGNORECASE)
+_CURRENCY_SUFFIX_RE = re.compile(
+    r"(?:人民币|人民幣|RMB|CNY|元整|圆整|圓整|元正|圆正|圓正|元|圆|圓)$",
+    re.IGNORECASE,
+)
 _NUMERIC_AMOUNT_RE = re.compile(
     r"^(?P<sign>[+-]?)\s*(?P<num>\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*"
-    r"(?P<scale>亿元|亿|万元|万|千元|千)?\s*(?:元|圆|人民币|RMB|CNY)?$",
+    r"(?P<scale>亿元|億元|亿|億|百万元|百萬元|百万|百萬|万元|萬元|万|萬|千元|千)?\s*"
+    r"(?:元|圆|圓|人民币|人民幣|RMB|CNY)?$",
     re.IGNORECASE,
 )
+
+# 轻量零依赖金融高频繁简映射表（单字一对一 O(n) translate，常驻内存 < 50 KB）
+_FINANCE_TRAD_TO_SIMP_PAIRS: tuple[tuple[str, str], ...] = (
+    ("營", "营"), ("業", "业"), ("總", "总"), ("額", "额"), ("資", "资"), ("產", "产"),
+    ("負", "负"), ("債", "债"), ("淨", "净"), ("潤", "润"), ("幣", "币"), ("萬", "万"),
+    ("億", "亿"), ("單", "单"), ("併", "并"), ("團", "团"), ("銀", "银"), ("訊", "讯"),
+    ("電", "电"), ("運", "运"), ("絡", "络"), ("網", "网"), ("銷", "销"), ("費", "费"),
+    ("開", "开"), ("發", "发"), ("現", "现"), ("經", "经"), ("動", "动"), ("籌", "筹"),
+    ("東", "东"), ("歸", "归"), ("屬", "属"), ("於", "于"), ("權", "权"), ("稅", "税"),
+    ("損", "损"), ("減", "减"), ("計", "计"), ("數", "数"), ("據", "据"), ("報", "报"),
+    ("貨", "货"), ("匯", "汇"), ("兌", "兑"), ("貸", "贷"), ("儲", "储"), ("備", "备"),
+    ("撥", "拨"), ("應", "应"), ("帳", "账"), ("賬", "账"), ("預", "预"), ("無", "无"),
+    ("長", "长"), ("遞", "递"), ("實", "实"), ("繳", "缴"), ("積", "积"), ("餘", "余"),
+    ("當", "当"), ("歷", "历"), ("與", "与"), ("為", "为"), ("對", "对"), ("將", "将"),
+    ("從", "从"), ("進", "进"), ("過", "过"), ("後", "后"), ("間", "间"), ("內", "内"),
+    ("國", "国"), ("際", "际"), ("區", "区"), ("務", "务"), ("設", "设"), ("軟", "软"),
+    ("線", "线"), ("機", "机"), ("構", "构"), ("體", "体"), ("標", "标"), ("準", "准"),
+    ("調", "调"), ("變", "变"), ("較", "较"), ("號", "号"), ("碼", "码"), ("證", "证"),
+    ("書", "书"), ("簽", "签"), ("約", "约"), ("條", "条"), ("項", "项"), ("類", "类"),
+    ("別", "别"), ("關", "关"), ("聯", "联"), ("獨", "独"), ("監", "监"), ("審", "审"),
+    ("師", "师"), ("會", "会"), ("財", "财"), ("績", "绩"), ("評", "评"), ("價", "价"),
+    ("華", "华"), ("興", "兴"), ("寧", "宁"), ("時", "时"), ("廣", "广"), ("蘇", "苏"),
+    ("閩", "闽"), ("粵", "粤"), ("魯", "鲁"), ("滬", "沪"), ("臺", "台"), ("灣", "湾"),
+    ("專", "专"), ("採", "采"), ("購", "购"), ("競", "竞"), ("爭", "争"), ("協", "协"),
+    ("議", "议"), ("補", "补"), ("違", "违"), ("賠", "赔"), ("償", "偿"), ("擔", "担"),
+    ("質", "质"), ("處", "处"), ("罰", "罚"), ("終", "终"), ("紛", "纷"), ("訴", "诉"),
+    ("訟", "讼"), ("轄", "辖"), ("頁", "页"), ("節", "节"), ("錄", "录"), ("註", "注"),
+    ("說", "说"), ("釋", "释"), ("稱", "称"), ("簡", "简"), ("詳", "详"), ("見", "见"),
+    ("結", "结"), ("顯", "显"), ("載", "载"), ("認", "认"), ("確", "确"), ("訂", "订"),
+    ("頒", "颁"), ("佈", "布"), ("執", "执"), ("規", "规"), ("範", "范"), ("則", "则"),
+    ("辦", "办"), ("統", "统"), ("綜", "综"), ("點", "点"), ("劃", "划"), ("轉", "转"),
+    ("換", "换"), ("讓", "让"), ("賣", "卖"), ("買", "买"), ("贈", "赠"), ("賃", "赁"),
+    ("築", "筑"), ("裝", "装"), ("飾", "饰"), ("維", "维"), ("護", "护"), ("輸", "输"),
+    ("倉", "仓"), ("郵", "邮"), ("傳", "传"), ("醫", "医"), ("藥", "药"), ("衛", "卫"),
+    ("農", "农"), ("漁", "渔"), ("礦", "矿"), ("鋼", "钢"), ("鐵", "铁"), ("鋁", "铝"),
+    ("銅", "铜"), ("鋰", "锂"), ("車", "车"), ("輛", "辆"), ("橋", "桥"), ("樑", "梁"),
+    ("廠", "厂"), ("園", "园"), ("館", "馆"), ("學", "学"), ("廳", "厅"), ("縣", "县"),
+    ("鎮", "镇"), ("鄉", "乡"), ("環", "环"), ("綠", "绿"), ("藍", "蓝"), ("紅", "红"),
+    ("黃", "黄"), ("寶", "宝"), ("龍", "龙"), ("鳳", "凤"), ("騰", "腾"), ("飛", "飞"),
+    ("達", "达"), ("勝", "胜"), ("強", "强"), ("豐", "丰"), ("澤", "泽"), ("鴻", "鸿"),
+    ("鵬", "鹏"), ("駿", "骏"), ("創", "创"), ("雲", "云"), ("聲", "声"), ("視", "视"),
+    ("頻", "频"), ("圖", "图"), ("畫", "画"), ("寫", "写"), ("讀", "读"), ("聽", "听"),
+    ("講", "讲"), ("論", "论"), ("談", "谈"), ("訪", "访"), ("問", "问"), ("題", "题"),
+    ("驗", "验"), ("測", "测"), ("試", "试"), ("詢", "询"), ("檢", "检"), ("許", "许"),
+    ("託", "托"), ("導", "导"), ("領", "领"), ("組", "组"), ("織", "织"), ("隊", "队"),
+    ("員", "员"), ("職", "职"), ("勞", "劳"), ("獎", "奖"), ("勵", "励"), ("險", "险"),
+    ("納", "纳"), ("貼", "贴"), ("飲", "饮"), ("頭", "头"), ("艙", "舱"), ("濟", "济"),
+    ("賓", "宾"), ("飯", "饭"), ("雙", "双"), ("層", "层"), ("樓", "楼"), ("棟", "栋"),
+    ("門", "门"), ("潔", "洁"), ("給", "给"), ("氣", "气"), ("場", "场"), ("養", "养"),
+    ("輪", "轮"), ("慶", "庆"), ("禮", "礼"), ("遷", "迁"), ("毀", "毁"), ("檔", "档"),
+    ("洩", "泄"), ("續", "续"), ("廢", "废"), ("屆", "届"), ("滿", "满"), ("遲", "迟"),
+    ("滯", "滞"), ("複", "复"), ("優", "优"), ("還", "还"), ("沖", "冲"), ("攤", "摊"),
+    ("舊", "旧"), ("壞", "坏"), ("譽", "誉"), ("週", "周"), ("庫", "库"), ("圓", "圆"),
+    ("記", "记"), ("紀", "纪"), ("詞", "词"), ("語", "语"), ("該", "该"), ("請", "请"),
+    ("諾", "诺"), ("識", "识"), ("譯", "译"), ("贊", "赞"), ("貢", "贡"), ("責", "责"),
+    ("貴", "贵"), ("貿", "贸"), ("賺", "赚"), ("贏", "赢"), ("掛", "挂"), ("擴", "扩"),
+    ("擇", "择"), ("舉", "举"), ("斷", "断"), ("曆", "历"), ("暫", "暂"), ("來", "来"),
+    ("極", "极"), ("樣", "样"), ("橫", "横"), ("歐", "欧"), ("歲", "岁"), ("決", "决"),
+    ("沒", "没"), ("漲", "涨"), ("漸", "渐"), ("獲", "获"), ("獻", "献"), ("異", "异"),
+    ("盤", "盘"), ("盡", "尽"), ("眾", "众"), ("礎", "础"), ("離", "离"), ("種", "种"),
+    ("穩", "稳"), ("筆", "笔"), ("糧", "粮"), ("係", "系"), ("純", "纯"), ("紙", "纸"),
+    ("級", "级"), ("細", "细"), ("絕", "绝"), ("絲", "丝"), ("緊", "紧"), ("緒", "绪"),
+    ("練", "练"), ("編", "编"), ("緩", "缓"), ("締", "缔"), ("緣", "缘"), ("縮", "缩"),
+    ("縱", "纵"), ("繞", "绕"), ("繪", "绘"), ("繼", "继"), ("纖", "纤"), ("纜", "缆"),
+    ("羅", "罗"), ("義", "义"), ("習", "习"), ("脫", "脱"), ("臨", "临"), ("艱", "艰"),
+    ("榮", "荣"), ("葉", "叶"), ("蓋", "盖"), ("藝", "艺"), ("虛", "虚"), ("虧", "亏"),
+    ("術", "术"), ("製", "制"), ("覽", "览"), ("覺", "觉"), ("觀", "观"), ("觸", "触"),
+    ("誤", "误"), ("謀", "谋"), ("謂", "谓"), ("豎", "竖"), ("輕", "轻"), ("輔", "辅"),
+    ("輝", "辉"), ("辭", "辞"), ("邊", "边"), ("遠", "远"), ("適", "适"), ("選", "选"),
+    ("遺", "遗"), ("邁", "迈"), ("這", "这"), ("連", "连"), ("鄰", "邻"), ("錢", "钱"),
+    ("錯", "错"), ("鍵", "键"), ("鏡", "镜"), ("鐘", "钟"), ("鑄", "铸"), ("鑑", "鉴"),
+    ("鑒", "鉴"), ("鑽", "钻"), ("閉", "闭"), ("閒", "闲"), ("聞", "闻"), ("閣", "阁"),
+    ("閱", "阅"), ("闊", "阔"), ("闡", "阐"), ("階", "阶"), ("陽", "阳"), ("陰", "阴"),
+    ("陣", "阵"), ("陳", "陈"), ("陸", "陆"), ("隨", "随"), ("隱", "隐"), ("雜", "杂"),
+    ("難", "难"), ("靜", "静"), ("響", "响"), ("頂", "顶"), ("順", "顺"), ("須", "须"),
+    ("顧", "顾"), ("風", "风"), ("馬", "马"), ("駐", "驻"), ("駕", "驾"), ("驅", "驱"),
+    ("鬥", "斗"), ("鮮", "鲜"), ("黨", "党"), ("齊", "齐"), ("齡", "龄"), ("龐", "庞"),
+)
+_FINANCE_TRAD_TO_SIMP_TABLE = str.maketrans(dict(_FINANCE_TRAD_TO_SIMP_PAIRS))
+
+
+def to_simplified_finance(value: str) -> str:
+    """轻量零依赖金融繁转简转换器（供规范化台账写入与 TIER2 简繁折叠比对）。"""
+    if not value:
+        return value
+    return value.translate(_FINANCE_TRAD_TO_SIMP_TABLE)
 _CHINESE_NUM_CHARS = set("零〇一二三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億两")
 _CHINESE_AMOUNT_RE = re.compile(
     r"^(?P<int_part>[零〇一二三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟萬億两]+)?"
@@ -138,6 +228,137 @@ _TEMPLATE_PARTY_ROLE_RE = re.compile(
 )
 
 
+_GENERIC_FINANCIAL_ENTITY_BASES = frozenset(
+    {
+        "本集团",
+        "本公司",
+        "本行",
+        "集团",
+        "公司",
+        "银行",
+        "合并",
+        "母公司",
+        "单体",
+        "发行人",
+        "上市公司",
+        "报告主体",
+    }
+)
+_ENTITY_SCOPE_SUFFIX_RE = re.compile(
+    r"([（(]\s*(?:合并|合併|母公司|单体|單體|公司口径|公司口徑|本行|集团|集團)\s*[)）])\s*$"
+)
+_LEGAL_ENTITY_LABELED_RE = re.compile(
+    r"(?:公司中文名称|中文名称|公司全称|公司名称|发行人名称|报告主体)\s*[:：|]\s*"
+    r"([\u4e00-\u9fffA-Za-z（）()]{2,36}?"
+    r"(?:银行股份有限公司|集团股份有限公司|股份有限公司|有限责任公司|集团有限公司|有限公司))"
+)
+_LEGAL_ENTITY_GENERAL_RE = re.compile(
+    r"([\u4e00-\u9fff]{2,26}"
+    r"(?:银行股份有限公司|集团股份有限公司|股份有限公司|有限责任公司|集团有限公司))"
+)
+_THIRD_PARTY_ENTITY_HINT_RE = re.compile(
+    r"会计师事务所|律师事务所|审计|评估|证券股份有限公司|保荐|资产管理|基金|评级"
+)
+_FILENAME_CLEAN_PREFIX_RE = re.compile(r"^\d+\s*[-_.\s]+\s*")
+_FILENAME_REPORT_TAIL_RE = re.compile(
+    r"(?:(?:19|20)\d{2}\s*年?|(?:H股|A股|港股|年度报告|年报|半年度报告|半年报|"
+    r"一季报|三季报|季报|财务报告|财报|业绩公告|摘要|报告)).*$",
+    re.IGNORECASE,
+)
+
+
+def extract_entity_scope_suffix(value: str | None) -> str:
+    """提取实体名末尾的口径括号（如（合并）/（母公司）/（单体）），统一为简体全角括号。"""
+    if not value:
+        return ""
+    norm = normalize_cn_brackets(to_simplified_finance(strip_whitespace(value)))
+    m = _ENTITY_SCOPE_SUFFIX_RE.search(norm)
+    return re.sub(r"\s+", "", m.group(1)) if m else ""
+
+
+def is_generic_financial_entity(value: str | None) -> bool:
+    """判断财报 entity_name 是否命中泛称代词黑名单（本集团/本公司/本行等）。"""
+    if not value:
+        return True
+    norm = normalize_cn_brackets(to_simplified_finance(strip_whitespace(value)))
+    base = _ENTITY_SCOPE_SUFFIX_RE.sub("", norm).strip()
+    compact = re.sub(r"\s+", "", base)
+    return (not compact) or (compact in _GENERIC_FINANCIAL_ENTITY_BASES)
+
+
+def reject_generic_financial_entity(value: str) -> str:
+    """拦截未成功回填法定主体名的泛称实体（如本集团/本公司/本行），路由至 TIER1 复核。"""
+    text = strip_whitespace(value)
+    if is_generic_financial_entity(text):
+        raise ValueError(
+            f"检测到泛称报告主体“{text}”，禁止以本集团/本公司/本行等代称直接入库"
+        )
+    return text
+
+
+def infer_document_legal_entity(file_name: str, chunks: list[object]) -> str | None:
+    """
+    当 LLM 将财报 entity_name 抽为“本集团/本公司/本行”等泛称时，
+    确定性尝试从前 3 页法定全称或文件名提取公司法定名称用于自动回填。
+    """
+    # 1. 从文件名提取候选公司关键词（用于偏好匹配与兜底）
+    stem = re.sub(r"\.[^.]+$", "", (file_name or "").strip())
+    stem = to_simplified_finance(stem)
+    stem = _FILENAME_CLEAN_PREFIX_RE.sub("", stem)
+    stem = _FILENAME_REPORT_TAIL_RE.sub("", stem)
+    stem = re.sub(r"[\s_\-()（）]+", "", stem)
+    file_hint = (
+        stem
+        if (
+            len(stem) >= 2
+            and re.search(r"[\u4e00-\u9fff]{2,}", stem)
+            and not is_generic_financial_entity(stem)
+            and stem not in {"年报", "财报", "报告", "财务报表", "合并报表", "测试", "样本"}
+        )
+        else None
+    )
+
+    # 2. 扫描前 3 页切片查找法定全称
+    front_texts: list[str] = []
+    for ch in chunks:
+        page_num = getattr(ch, "page_num", 999)
+        content = getattr(ch, "content", "")
+        if isinstance(page_num, int) and page_num <= 3 and isinstance(content, str) and content:
+            front_texts.append(normalize_cn_brackets(to_simplified_finance(content)))
+
+    front_blob = "\n".join(front_texts)
+    if front_blob:
+        # 2a. 优先匹配显式“公司中文名称/公司名称”栏位
+        for m in _LEGAL_ENTITY_LABELED_RE.finditer(front_blob):
+            cand = re.sub(r"\s+", "", m.group(1))
+            if (
+                cand
+                and not is_generic_financial_entity(cand)
+                and not _THIRD_PARTY_ENTITY_HINT_RE.search(cand)
+            ):
+                return cand
+
+        # 2b. 扫描前 3 页全部公司法定名称，优先命中文件名关键词者
+        candidates: list[str] = []
+        for m in _LEGAL_ENTITY_GENERAL_RE.finditer(front_blob):
+            cand = re.sub(r"\s+", "", m.group(1))
+            if (
+                cand
+                and not is_generic_financial_entity(cand)
+                and not _THIRD_PARTY_ENTITY_HINT_RE.search(cand)
+                and cand not in candidates
+            ):
+                candidates.append(cand)
+        if candidates:
+            if file_hint:
+                for cand in candidates:
+                    if file_hint in cand:
+                        return cand
+            return candidates[0]
+
+    return file_hint
+
+
 def reject_blank_template_label(value: str) -> str:
     """
     拦截空白示范合同模板中仅提取到角色栏位标签/下划线占位符的伪主体名称
@@ -225,9 +446,11 @@ def _parse_amount_to_decimal(
             raise ValueError(f"无法解析数字金额：{raw}") from exc
 
         scale = (num_match.group("scale") or "").strip()
-        if scale in {"亿", "亿元"}:
+        if scale in {"亿", "亿元", "億", "億元"}:
             amount *= Decimal("100000000")
-        elif scale in {"万", "万元"}:
+        elif scale in {"百万", "百万元", "百萬", "百萬元"}:
+            amount *= Decimal("1000000")
+        elif scale in {"万", "万元", "萬", "萬元"}:
             amount *= Decimal("10000")
         elif scale in {"千", "千元"}:
             amount *= Decimal("1000")
@@ -310,25 +533,35 @@ def parse_metric_number(value: str) -> str:
 
 
 def raw_amount_has_scale_unit(raw_value: str | None) -> bool:
-    """判断原始数值字符串自身是否已内嵌 万/亿/千 量级后缀，避免二次乘数放大。"""
+    """判断原始数值字符串自身是否已内嵌 万/百万/亿/千 量级后缀（含繁体），避免二次乘数放大。"""
     if not raw_value:
         return False
-    return bool(re.search(r"[万亿千]", raw_value))
+    return bool(re.search(r"[万萬亿億千]|百万|百萬", raw_value))
 
 
 def detect_monetary_unit_multiplier(raw_unit: str | None) -> tuple[Decimal, str] | None:
     """
-    识别财务报表计量单位对应的基准换算倍数（以 CNY 为基准）。
+    识别财务报表计量单位对应的基准换算倍数（覆盖简繁 5 级量级，统一折算 CNY）。
     返回 (multiplier, normalized_unit)；若非金额型单位返回 None。
     """
     if not raw_unit:
         return None
-    compact = re.sub(r"\s+", "", raw_unit).upper()
-    if compact in {"亿元", "亿元人民币", "亿RMB", "亿CNY", "人民币亿元"}:
+    compact = re.sub(r"\s+", "", to_simplified_finance(raw_unit)).upper()
+    if compact in {"亿元", "亿", "亿元人民币", "亿RMB", "亿CNY", "人民币亿元"}:
         return Decimal("100000000"), "CNY"
-    if compact in {"万元", "万元人民币", "万RMB", "万CNY", "人民币万元"}:
+    if compact in {
+        "百万元",
+        "百万",
+        "百万元人民币",
+        "百万RMB",
+        "百万CNY",
+        "人民币百万元",
+        "人民币百万",
+    }:
+        return Decimal("1000000"), "CNY"
+    if compact in {"万元", "万", "万元人民币", "万RMB", "万CNY", "人民币万元"}:
         return Decimal("10000"), "CNY"
-    if compact in {"千元", "千元人民币", "人民币千元"}:
+    if compact in {"千元", "千元人民币", "千RMB", "千CNY", "人民币千元"}:
         return Decimal("1000"), "CNY"
     if compact in {"元", "圆", "人民币", "人民币元", "RMB", "CNY", "¥", "￥"}:
         return Decimal("1"), "CNY"
@@ -336,26 +569,28 @@ def detect_monetary_unit_multiplier(raw_unit: str | None) -> tuple[Decimal, str]
 
 
 _TABLE_UNIT_HEADER_RE = re.compile(
-    r"(?:(?:计量|金额)?单位\s*[:：]\s*(?:人民币\s*)?|"
-    r"[（(]\s*(?:单位\s*[:：]\s*)?(?:人民币\s*)?)"
-    r"(亿元|万元|千元|元)(?!\s*/)"
+    r"(?:(?:计量|計量|金额|金額|货币|貨幣)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?|"
+    r"[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?)"
+    r"(亿元|億元|百万元|百萬元|万元|萬元|千元|元)(?!\s*/)"
 )
-_METRIC_NAME_UNIT_SUFFIX_RE = re.compile(r"[（(]\s*(?:人民币\s*)?(亿元|万元|千元)\s*[)）]")
+_METRIC_NAME_UNIT_SUFFIX_RE = re.compile(
+    r"[（(]\s*(?:人民[币幣]\s*)?(亿元|億元|百万元|百萬元|万元|萬元|千元)\s*[)）]"
+)
 
 
 def detect_table_context_monetary_unit(text: str | None) -> tuple[Decimal, str] | None:
     """
-    从表格表头、紧邻短表头块或指标名称中确定性识别唯一显式金额量级单位。
-    返回 (multiplier, raw_unit_label)，如 (Decimal('10000'), '万元')；
+    从表格表头、紧邻短表头块或指标名称中确定性识别唯一显式金额量级单位（兼容简繁体）。
+    返回 (multiplier, raw_unit_label)，如 (Decimal('1000000'), '百万元')；
     若文本同时出现互相冲突的显式单位（如同时含“单位：元”和“单位：万元”）则返回 None。
     """
     if not text:
         return None
     found_labels: set[str] = set()
     for m in _TABLE_UNIT_HEADER_RE.finditer(text):
-        found_labels.add(m.group(1))
+        found_labels.add(to_simplified_finance(m.group(1)))
     for m in _METRIC_NAME_UNIT_SUFFIX_RE.finditer(text):
-        found_labels.add(m.group(1))
+        found_labels.add(to_simplified_finance(m.group(1)))
     if len(found_labels) != 1:
         return None
     label = next(iter(found_labels))
@@ -606,7 +841,9 @@ def normalize_metric_unit(value: str) -> str:
 CLEANER_REGISTRY: dict[str, CleanerFunc] = {
     "strip_whitespace": strip_whitespace,
     "normalize_cn_brackets": normalize_cn_brackets,
+    "to_simplified_finance": to_simplified_finance,
     "reject_blank_template_label": reject_blank_template_label,
+    "reject_generic_financial_entity": reject_generic_financial_entity,
     "to_upper_ascii": to_upper_ascii,
     "parse_cn_or_numeric_amount": parse_cn_or_numeric_amount,
     "parse_metric_number": parse_metric_number,

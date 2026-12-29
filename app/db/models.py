@@ -141,6 +141,7 @@ class DocumentChunk(Base):
     )
     ocr_confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True)
     chroma_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    table_group_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -241,8 +242,10 @@ class FinancialMetricsLedger(Base):
         nullable=False,
     )
     entity_name: Mapped[str] = mapped_column(Text, nullable=False)
+    entity_name_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
     fiscal_period: Mapped[str] = mapped_column(String(64), nullable=False)
     metric_name: Mapped[str] = mapped_column(Text, nullable=False)
+    metric_name_raw: Mapped[str | None] = mapped_column(Text, nullable=True)
     metric_value: Mapped[Decimal] = mapped_column(Numeric(20, 4), nullable=False)
     metric_unit: Mapped[str | None] = mapped_column(String(32), nullable=True)
     review_status: Mapped[str] = mapped_column(

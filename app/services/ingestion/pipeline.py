@@ -55,13 +55,17 @@ class IngestionPipeline:
             if doc_info is None:
                 return
 
-            file_name, file_type, storage_path_str = doc_info
+            file_name, file_type, storage_path_str, doc_category = doc_info
             try:
                 safe_path = ensure_path_within_dir(
                     Path(storage_path_str),
                     self._settings.resolved_upload_dir,
                 )
-                parsed = await self._parse_by_type(safe_path, file_type)
+                parsed = await self._parse_by_type(
+                    safe_path,
+                    file_type,
+                    doc_category=doc_category,
+                )
                 chunk_drafts = await asyncio.to_thread(
                     chunk_document,
                     parsed,
@@ -86,6 +90,7 @@ class IngestionPipeline:
                                 page_num=draft.page_num,
                                 bbox=[b.to_dict() for b in draft.bbox],
                                 ocr_confidence=draft.ocr_confidence,
+                                table_group_id=draft.table_group_id,
                             )
                         )
                     await session.execute(
@@ -111,7 +116,9 @@ class IngestionPipeline:
                 except Exception:
                     logger.exception("Post-parse hook failed for document %s", doc_id)
 
-    async def _mark_parsing(self, doc_id: uuid.UUID) -> tuple[str, str, str] | None:
+    async def _mark_parsing(
+        self, doc_id: uuid.UUID
+    ) -> tuple[str, str, str, str] | None:
         async with self._session_factory() as session, session.begin():
             result = await session.execute(select(Document).where(Document.id == doc_id))
             doc = result.scalar_one_or_none()
@@ -120,7 +127,7 @@ class IngestionPipeline:
             doc.status = "PARSING"
             doc.error_message = None
             doc.updated_at = func.now()  # type: ignore[assignment]
-            return doc.file_name, doc.file_type, doc.storage_path
+            return doc.file_name, doc.file_type, doc.storage_path, doc.doc_category
 
     async def _mark_failed(self, doc_id: uuid.UUID, error_message: str) -> None:
         async with self._session_factory() as session, session.begin():
@@ -134,12 +141,19 @@ class IngestionPipeline:
                 )
             )
 
-    async def _parse_by_type(self, file_path: Path, file_type: str) -> ParsedDocument:
+    async def _parse_by_type(
+        self,
+        file_path: Path,
+        file_type: str,
+        *,
+        doc_category: str | None = None,
+    ) -> ParsedDocument:
         if file_type == "pdf":
             return await parse_pdf(
                 file_path,
                 ocr_provider=self._ocr_provider,
                 settings=self._settings,
+                doc_category=doc_category,
             )
         if file_type == "docx":
             return await asyncio.to_thread(parse_docx, file_path)

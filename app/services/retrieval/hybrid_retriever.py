@@ -105,6 +105,12 @@ _DUAL_SCOPE_PAIRS: tuple[tuple[str, str], ...] = (
     ("资产负债表", "现金流量表"),
 )
 
+# 跨页编号列表续段特征（规则 B：检查命中块末尾 150 字符）
+_NUMBERED_LIST_TAIL_RE = re.compile(
+    r"(?:^|\n)\s*(?:\d+\.\d+|（[一二三四五六七八九十]+）|\([1-9]\)|[1-9][、.])"
+)
+_MAX_TABLE_SIBLING_EXPANSIONS = 2
+
 
 @dataclass(frozen=True, slots=True)
 class AdaptiveRecallPlan:
@@ -284,6 +290,10 @@ class RetrievedEvidence(BaseModel):
     context_prefix: str = ""
     content: str
     bbox: list[dict[str, Any]] = Field(default_factory=list)
+    chunk_index: int | None = None
+    table_group_id: str | None = None
+    expanded: bool = False
+    expansion_reason: str | None = None
     dense_rank: int | None = None
     dense_score: float | None = None
     bm25_rank: int | None = None
@@ -645,6 +655,8 @@ class HybridRetriever:
                         context_prefix=rec.context_prefix,
                         content=rec.content,
                         bbox=rec.bbox,
+                        chunk_index=rec.chunk_index,
+                        table_group_id=rec.table_group_id,
                         dense_rank=rrf_info["dense_rank"],
                         dense_score=rrf_info["dense_score"],
                         bm25_rank=rrf_info["bm25_rank"],
@@ -678,6 +690,8 @@ class HybridRetriever:
                         context_prefix=rec.context_prefix,
                         content=rec.content,
                         bbox=rec.bbox,
+                        chunk_index=rec.chunk_index,
+                        table_group_id=rec.table_group_id,
                         dense_rank=rrf_info["dense_rank"],
                         dense_score=rrf_info["dense_score"],
                         bm25_rank=rrf_info["bm25_rank"],
@@ -732,6 +746,11 @@ class HybridRetriever:
             if layer1_refused:
                 refusal_reason = "RERANK_EMPTY"
 
+        # 5. 受控上下文扩展（严格在 Rerank 与 Layer 1 拒答门控通过之后执行；拒答路径 0 扩展）
+        expanded_debug: list[dict[str, Any]] = []
+        if not layer1_refused and evidences:
+            evidences, expanded_debug = await self._expand_context_evidences(evidences)
+
         debug_payload: dict[str, Any] = {
             "bm25_chunks": bm25_chunks,
             "indexed_pool_size": len(indexed_map),
@@ -744,7 +763,8 @@ class HybridRetriever:
             "dense_hits": dense_hits_count,
             "bm25_hits": bm25_hits_count,
             "rrf_candidates": len(rrf_candidates),
-            "rerank_returned": len(evidences),
+            "rerank_returned": len(evidences) - len(expanded_debug),
+            "expanded_chunks": expanded_debug,
             "embedding_latency_ms": emb_res.latency_ms,
             "rerank_latency_ms": rerank_latency_ms,
             "enable_bm25": enable_bm25,
@@ -788,3 +808,149 @@ class HybridRetriever:
             refusal_reason=refusal_reason,
             retrieval_debug=debug_payload,
         )
+
+    async def _expand_context_evidences(
+        self,
+        base_evidences: list[RetrievedEvidence],
+    ) -> tuple[list[RetrievedEvidence], list[dict[str, Any]]]:
+        """
+        检索后受控上下文扩展（保持按页封口 0 错页，每个扩展块独立分配 [C#] 与原始 page_num/bbox）：
+        - 规则 A：命中拆分表格块（table_group_id 非空）时，优先补拉同表第 1 块及相邻 ±1 块，
+          单表最多 2 块；
+        - 规则 B：命中页尾块（chunk_index+1 位于 page_num+1）且末尾 150 字含编号列表特征时，
+          自动补拉同文档 chunk_index+1（下一页首块）；
+        - 严格受 rag_context_expansion_max_chars（默认 2500）总字符硬预算约束，按原命中块
+          rerank_score 从高到低分配，超限即停。
+        """
+        max_chars = int(self._settings.rag_context_expansion_max_chars)
+        if max_chars <= 0 or not base_evidences:
+            return base_evidences, []
+
+        fetch_siblings = getattr(self._index_manager, "fetch_table_group_siblings", None)
+        fetch_by_index = getattr(self._index_manager, "fetch_chunk_by_index", None)
+        if fetch_siblings is None and fetch_by_index is None:
+            return base_evidences, []
+
+        seen_ids: set[uuid.UUID] = {ev.chunk_id for ev in base_evidences}
+        ordered_hits = sorted(base_evidences, key=lambda e: e.rerank_score, reverse=True)
+        expanded_evidences: list[RetrievedEvidence] = []
+        expanded_debug: list[dict[str, Any]] = []
+        added_chars = 0
+        budget_exhausted = False
+        table_added_cnt: dict[tuple[uuid.UUID, str], int] = {}
+
+        def _try_append(
+            rec: BM25ChunkRecord,
+            *,
+            reason: str,
+            source_cite_key: str,
+        ) -> bool:
+            nonlocal added_chars, budget_exhausted
+            if rec.chunk_id in seen_ids:
+                return False
+            content_len = len(rec.content)
+            if added_chars + content_len > max_chars:
+                budget_exhausted = True
+                return False
+            next_cite_key = f"C{len(base_evidences) + len(expanded_evidences) + 1}"
+            seen_ids.add(rec.chunk_id)
+            added_chars += content_len
+            expanded_evidences.append(
+                RetrievedEvidence(
+                    cite_key=next_cite_key,
+                    chunk_id=rec.chunk_id,
+                    doc_id=rec.doc_id,
+                    file_name=rec.file_name,
+                    doc_category=rec.doc_category,
+                    chunk_type=rec.chunk_type,
+                    page_num=rec.page_num,
+                    section_title=rec.section_title,
+                    context_prefix=rec.context_prefix,
+                    content=rec.content,
+                    bbox=list(rec.bbox),
+                    chunk_index=rec.chunk_index,
+                    table_group_id=rec.table_group_id,
+                    expanded=True,
+                    expansion_reason=reason,
+                    rerank_score=0.0,
+                )
+            )
+            expanded_debug.append(
+                {
+                    "cite_key": next_cite_key,
+                    "chunk_id": str(rec.chunk_id),
+                    "doc_id": str(rec.doc_id),
+                    "file_name": rec.file_name,
+                    "page_num": rec.page_num,
+                    "chunk_index": rec.chunk_index,
+                    "table_group_id": rec.table_group_id,
+                    "reason": reason,
+                    "source_cite_key": source_cite_key,
+                    "chars": content_len,
+                }
+            )
+            return True
+
+        for hit in ordered_hits:
+            if budget_exhausted:
+                break
+
+            # 规则 A：同表兄弟块扩展（优先表第 1 块，再 chunk_index ± 1，单表最多 2 块）
+            if hit.table_group_id and fetch_siblings is not None:
+                group_key = (hit.doc_id, hit.table_group_id)
+                already_for_table = table_added_cnt.get(group_key, 0)
+                if already_for_table < _MAX_TABLE_SIBLING_EXPANSIONS:
+                    siblings: list[BM25ChunkRecord] = await fetch_siblings(
+                        hit.doc_id, hit.table_group_id
+                    )
+                    if siblings:
+                        prioritized: list[BM25ChunkRecord] = []
+                        first_sib = siblings[0]
+                        if first_sib.chunk_id != hit.chunk_id:
+                            prioritized.append(first_sib)
+                        if hit.chunk_index is not None:
+                            for target_idx in (hit.chunk_index - 1, hit.chunk_index + 1):
+                                for sib in siblings:
+                                    if (
+                                        sib.chunk_index == target_idx
+                                        and sib.chunk_id not in {p.chunk_id for p in prioritized}
+                                        and sib.chunk_id != hit.chunk_id
+                                    ):
+                                        prioritized.append(sib)
+                        for sib in prioritized:
+                            if table_added_cnt.get(group_key, 0) >= _MAX_TABLE_SIBLING_EXPANSIONS:
+                                break
+                            if _try_append(
+                                sib,
+                                reason="table_sibling",
+                                source_cite_key=hit.cite_key,
+                            ):
+                                table_added_cnt[group_key] = (
+                                    table_added_cnt.get(group_key, 0) + 1
+                                )
+                            if budget_exhausted:
+                                break
+
+            if budget_exhausted:
+                break
+
+            # 规则 B：跨页编号列表续段扩展（仅当 chunk_index + 1 位于 page_num + 1）
+            if (
+                fetch_by_index is not None
+                and hit.chunk_index is not None
+                and hit.chunk_type != "structured_summary"
+                and _NUMBERED_LIST_TAIL_RE.search(hit.content[-150:])
+            ):
+                next_rec: BM25ChunkRecord | None = await fetch_by_index(
+                    hit.doc_id, hit.chunk_index + 1
+                )
+                if next_rec is not None and next_rec.page_num == hit.page_num + 1:
+                    _try_append(
+                        next_rec,
+                        reason="cross_page_list_continuation",
+                        source_cite_key=hit.cite_key,
+                    )
+
+        if not expanded_evidences:
+            return base_evidences, []
+        return [*base_evidences, *expanded_evidences], expanded_debug

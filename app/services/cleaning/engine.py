@@ -547,7 +547,11 @@ class DeclarativeCleaningEngine:
 
     @staticmethod
     def _strip_metric_unit_suffix(name: str) -> str:
-        return re.sub(r"[（(]\s*(?:人民币\s*)?(?:亿元|万元|千元|元)\s*[)）]\s*$", "", name).strip()
+        return re.sub(
+            r"[（(]\s*(?:人民[币幣]\s*)?(?:亿元|億元|百万元|百萬元|万元|萬元|千元|元)\s*[)）]\s*$",
+            "",
+            name,
+        ).strip()
 
     def _check_batch_scale_conflicts(self, results: list[RecordCleaningResult]) -> None:
         """检测同文档同基准指标间 1,000× / 10,000× / 1e8× 量级跳变，阻断漏乘单位静默通过。"""
@@ -578,6 +582,7 @@ class DeclarativeCleaningEngine:
         scale_bands = (
             (Decimal("900"), Decimal("1100"), "1000"),
             (Decimal("9000"), Decimal("11000"), "10000"),
+            (Decimal("900000"), Decimal("1100000"), "1000000"),
             (Decimal("90000000"), Decimal("110000000"), "100000000"),
         )
         for base_name, items in by_base_metric.items():

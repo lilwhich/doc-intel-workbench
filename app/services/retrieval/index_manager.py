@@ -116,6 +116,8 @@ class BM25ChunkRecord:
     content: str
     bbox: list[dict[str, Any]]
     tokens: list[str]
+    chunk_index: int = 0
+    table_group_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +199,8 @@ def _build_bm25_records_from_raw(
             content=item["content"],
             bbox=list(item["bbox"]),
             tokens=tokenize_for_bm25(item["retrieval_text"]),
+            chunk_index=int(item.get("chunk_index", 0)),
+            table_group_id=item.get("table_group_id"),
         )
         for item in raw_items
     ]
@@ -254,6 +258,33 @@ class BM25MemoryIndex:
                 next_map[rec.chunk_id] = rec
             new_snapshot = await asyncio.to_thread(self._build_snapshot, next_map)
             self._snapshot = new_snapshot
+
+    async def upsert_doc_summary(
+        self, doc_id: uuid.UUID, summary_record: BM25ChunkRecord | None
+    ) -> None:
+        """CoW 局部刷新单文档 structured_summary 词条，绝对不改动或重分词正文切片。"""
+        async with self._write_lock:
+            current_map = self._snapshot.records_by_chunk
+            next_map = {
+                cid: rec
+                for cid, rec in current_map.items()
+                if not (rec.doc_id == doc_id and rec.chunk_type == "structured_summary")
+            }
+            if summary_record is not None:
+                next_map[summary_record.chunk_id] = summary_record
+            new_snapshot = await asyncio.to_thread(self._build_snapshot, next_map)
+            self._snapshot = new_snapshot
+
+    async def has_doc_chunks(
+        self, doc_id: uuid.UUID, chunk_ids: set[uuid.UUID]
+    ) -> bool:
+        if not chunk_ids:
+            return False
+        records_map = self._snapshot.records_by_chunk
+        return all(
+            (rec := records_map.get(cid)) is not None and rec.doc_id == doc_id
+            for cid in chunk_ids
+        )
 
     async def remove_doc(self, doc_id: uuid.UUID) -> int:
         async with self._write_lock:
@@ -520,6 +551,8 @@ class IndexManager:
                 "context_prefix": chunk.context_prefix,
                 "content": chunk.content,
                 "bbox": list(chunk.bbox or []),
+                "chunk_index": chunk.chunk_index,
+                "table_group_id": chunk.table_group_id,
                 "retrieval_text": build_retrieval_text(chunk.context_prefix, chunk.content),
             }
             for chunk, file_name, doc_category in rows
@@ -762,6 +795,313 @@ class IndexManager:
         5. 若在改动索引后发生异常或首次建索引失败，立即回滚残余向量/BM25 并落盘失败状态。
         """
         async with self._get_doc_lock(doc_id):
+            return await self._index_document_locked(
+                doc_id,
+                mark_audit_ids=mark_audit_ids,
+                failure_status=failure_status,
+            )
+
+    async def _index_document_locked(
+        self,
+        doc_id: uuid.UUID,
+        *,
+        mark_audit_ids: list[int] | None = None,
+        failure_status: str = "FAILED",
+    ) -> DocumentIndexResponse:
+        async with self._session_factory() as session:
+            doc = (
+                await session.execute(select(Document).where(Document.id == doc_id))
+            ).scalar_one_or_none()
+            if doc is None:
+                raise NotFoundError(f"文档不存在：{doc_id}")
+            if doc.status not in _INDEXABLE_DOC_STATUSES:
+                raise ConflictError(
+                    f"当前文档状态为 {doc.status}，"
+                    "仅允许对 EXTRACTED、NEEDS_REVIEW 或 INDEXED 状态文档建索引"
+                )
+            is_needs_review = doc.status == "NEEDS_REVIEW"
+            was_already_indexed = doc.status == "INDEXED"
+
+            base_chunks = (
+                await session.execute(
+                    select(DocumentChunk)
+                    .where(
+                        DocumentChunk.doc_id == doc_id,
+                        DocumentChunk.chunk_type != "structured_summary",
+                    )
+                    .order_by(DocumentChunk.chunk_index.asc())
+                )
+            ).scalars().all()
+
+            had_existing_index = was_already_indexed or (
+                is_needs_review and any(c.chroma_id is not None for c in base_chunks)
+            )
+
+            # NEEDS_REVIEW 文档仅索引纯正文切片供 RAG 问答，严禁写入未复核台账摘要或误标审计同步
+            summary_page_num = 1
+            if is_needs_review:
+                snapshot_audit_ids: list[int] = []
+                summary_text: str | None = None
+            else:
+                # 在构造摘要同一快照点精确记录未同步审计 ID，杜绝误标并发新审计
+                snapshot_audit_ids = list(
+                    (
+                        await session.execute(
+                            select(AuditLog.id).where(
+                                AuditLog.doc_id == doc_id,
+                                AuditLog.vector_synced.is_(False),
+                            )
+                        )
+                    ).scalars().all()
+                )
+                summary_text, summary_page_num = await self._build_approved_summary_with_page(
+                    session, doc, base_chunks
+                )
+
+        target_audit_ids = (
+            []
+            if is_needs_review
+            else sorted(set(snapshot_audit_ids) | set(mark_audit_ids or []))
+        )
+
+        # 准备待向量化的全量切片清单
+        max_idx = max((c.chunk_index for c in base_chunks), default=-1)
+        summary_chunk_id = uuid.uuid4()
+        summary_prefix = (
+            f"[文件: {doc.file_name} | 章节: 结构化台账摘要 | 页码: P{summary_page_num}]"
+        )
+
+        work_items: list[dict[str, Any]] = [
+            {
+                "chunk_id": c.id,
+                "doc_id": doc_id,
+                "file_name": doc.file_name,
+                "doc_category": doc.doc_category,
+                "is_summary": False,
+                "chunk_index": c.chunk_index,
+                "table_group_id": c.table_group_id,
+                "section_title": c.section_title,
+                "chunk_type": c.chunk_type,
+                "context_prefix": c.context_prefix,
+                "content": c.content,
+                "page_num": c.page_num,
+                "bbox": list(c.bbox or []),
+                "retrieval_text": build_retrieval_text(c.context_prefix, c.content),
+            }
+            for c in base_chunks
+        ]
+        if summary_text:
+            work_items.append(
+                {
+                    "chunk_id": summary_chunk_id,
+                    "doc_id": doc_id,
+                    "file_name": doc.file_name,
+                    "doc_category": doc.doc_category,
+                    "is_summary": True,
+                    "chunk_index": max_idx + 1,
+                    "section_title": "结构化台账摘要",
+                    "chunk_type": "structured_summary",
+                    "context_prefix": summary_prefix,
+                    "content": summary_text,
+                    "page_num": summary_page_num,
+                    "bbox": [],
+                    "retrieval_text": build_retrieval_text(summary_prefix, summary_text),
+                }
+            )
+
+        if not work_items:
+            raise ConflictError("文档无任何可索引切片")
+
+        # 首次建索引先置 INDEXING；已建索引与 NEEDS_REVIEW 文档在 Embedding 阶段保持原状态不动
+        index_mutated = False
+        if not had_existing_index and not is_needs_review:
+            async with self._session_factory() as session, session.begin():
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == doc_id)
+                    .values(status="INDEXING", error_message=None, updated_at=func.now())
+                )
+
+        try:
+            # 2. 分批有界并发调用外部 Embedding API（不持全局锁，全暂存在内存）
+            batch_size = self._settings.embedding_batch_size
+            batches = [
+                [item["retrieval_text"] for item in work_items[start : start + batch_size]]
+                for start in range(0, len(work_items), batch_size)
+            ]
+            sem = asyncio.Semaphore(4)
+
+            async def _embed_one(batch_texts: list[str]) -> list[list[float]]:
+                async with sem:
+                    emb_res = await self._embedding_provider.embed_texts(batch_texts)
+                    if len(emb_res.vectors) != len(batch_texts):
+                        raise RetrievalError("Embedding 返回向量条数与分批输入不一致")
+                    return emb_res.vectors
+
+            batch_vectors = await asyncio.gather(*(_embed_one(b) for b in batches))
+            all_vectors: list[list[float]] = [
+                vec for group in batch_vectors for vec in group
+            ]
+
+            # 3. 后台线程批量分词准备 BM25 记录（不阻塞事件循环）
+            bm25_records = await asyncio.to_thread(_build_bm25_records_from_raw, work_items)
+
+            # 4. 全部批次成功后才进入落盘临界区（若为已 INDEXED 文档此时才标 INDEXING）
+            if was_already_indexed:
+                async with self._session_factory() as session, session.begin():
+                    await session.execute(
+                        update(Document)
+                        .where(Document.id == doc_id)
+                        .values(status="INDEXING", error_message=None, updated_at=func.now())
+                    )
+
+            chroma_ids = [str(item["chunk_id"]) for item in work_items]
+            chroma_docs = [item["retrieval_text"] for item in work_items]
+            chroma_metas = [
+                {
+                    "doc_id": str(doc_id),
+                    "chunk_id": str(item["chunk_id"]),
+                    "doc_category": doc.doc_category,
+                    "chunk_type": item["chunk_type"],
+                    "page_num": int(item["page_num"]),
+                }
+                for item in work_items
+            ]
+
+            def _sync_chroma() -> None:
+                with self._chroma_lock:
+                    collection = self._get_collection()
+                    collection.delete(where={"doc_id": str(doc_id)})
+                    collection.upsert(
+                        ids=chroma_ids,
+                        embeddings=all_vectors,
+                        documents=chroma_docs,
+                        metadatas=chroma_metas,
+                    )
+
+            index_mutated = True
+            try:
+                await asyncio.to_thread(_sync_chroma)
+            except Exception as exc:
+                raise RetrievalError(f"Chroma 向量写入失败：{exc}") from exc
+
+            # 5. Copy-on-Write 原子切换内存 BM25 快照
+            await self._bm25.upsert_doc_records(doc_id, bm25_records)
+
+            # 6. 最后单事务提交 PG（替换摘要、回填 chroma_id、置 INDEXED 与精确审计同步）
+            synced_audits = 0
+            async with self._session_factory() as session, session.begin():
+                await session.execute(
+                    delete(DocumentChunk).where(
+                        DocumentChunk.doc_id == doc_id,
+                        DocumentChunk.chunk_type == "structured_summary",
+                    )
+                )
+                if summary_text:
+                    session.add(
+                        DocumentChunk(
+                            id=summary_chunk_id,
+                            doc_id=doc_id,
+                            chunk_index=max_idx + 1,
+                            section_title="结构化台账摘要",
+                            chunk_type="structured_summary",
+                            context_prefix=summary_prefix,
+                            content=summary_text,
+                            page_num=summary_page_num,
+                            bbox=[],
+                            chroma_id=str(summary_chunk_id),
+                        )
+                    )
+
+                for item in work_items:
+                    if not item["is_summary"]:
+                        await session.execute(
+                            update(DocumentChunk)
+                            .where(DocumentChunk.id == item["chunk_id"])
+                            .values(chroma_id=str(item["chunk_id"]))
+                        )
+
+                final_doc_status = "NEEDS_REVIEW" if is_needs_review else "INDEXED"
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == doc_id)
+                    .values(status=final_doc_status, error_message=None, updated_at=func.now())
+                )
+
+                if target_audit_ids:
+                    audit_upd = await session.execute(
+                        update(AuditLog)
+                        .where(
+                            AuditLog.doc_id == doc_id,
+                            AuditLog.id.in_(target_audit_ids),
+                            AuditLog.vector_synced.is_(False),
+                        )
+                        .values(vector_synced=True)
+                    )
+                    synced_audits = int(audit_upd.rowcount or 0)
+
+            return DocumentIndexResponse(
+                doc_id=doc_id,
+                status=final_doc_status,
+                indexed_chunks=len(work_items),
+                has_structured_summary=bool(summary_text),
+                vector_synced_audits=synced_audits,
+            )
+        except Exception as exc:
+            # 重索引/热同步在 Embedding 阶段（尚未改动旧索引）失败时，严禁删掉健康旧向量
+            if had_existing_index and not index_mutated:
+                logger.warning(
+                    "Re-index failed before mutating existing healthy index for doc %s: %s",
+                    doc_id,
+                    self._sanitize_index_error(exc),
+                )
+                raise
+
+            # 首次建索引或写入半失败：清除残余向量与 BM25，置失败态（NEEDS_REVIEW 维持待复核态）
+            await self._cleanup_chroma_doc_safe(doc_id)
+            await self._bm25.remove_doc(doc_id)
+            err_msg = f"向量建索引失败：{self._sanitize_index_error(exc)}"[:500]
+            target_fail_status = "NEEDS_REVIEW" if is_needs_review else failure_status
+            try:
+                async with self._session_factory() as session, session.begin():
+                    await session.execute(
+                        delete(DocumentChunk).where(
+                            DocumentChunk.doc_id == doc_id,
+                            DocumentChunk.chunk_type == "structured_summary",
+                        )
+                    )
+                    await session.execute(
+                        update(DocumentChunk)
+                        .where(DocumentChunk.doc_id == doc_id)
+                        .values(chroma_id=None)
+                    )
+                    await session.execute(
+                        update(Document)
+                        .where(Document.id == doc_id)
+                        .values(
+                            status=target_fail_status,
+                            error_message=err_msg,
+                            updated_at=func.now(),
+                        )
+                    )
+            except Exception:
+                logger.exception("Failed to record indexing failure state for doc %s", doc_id)
+            raise
+
+    async def sync_structured_summary(
+        self,
+        doc_id: uuid.UUID,
+        summary_chunk: dict[str, Any] | DocumentChunk | None = None,
+        audit_log_ids: list[int] | None = None,
+    ) -> DocumentIndexResponse:
+        """
+        HITL 复核闭环专用 Chunk 级增量热同步：
+        - 若基础正文切片已全部存在于 PG/Chroma，则仅针对单条 structured_summary 调用 1 次
+          Embedding（不持 Chroma 全局锁），局部替换 Chroma/BM25 摘要块并回写 vector_synced；
+        - 若 Embedding 遇 429 或超时，直接中止且严禁删掉正文或旧摘要向量，保持 vector_synced=FALSE；
+        - 若基础正文切片尚未建立向量（例如首次入库时 Embedding 故障），自动安全回退到全量建索引。
+        """
+        async with self._get_doc_lock(doc_id):
             async with self._session_factory() as session:
                 doc = (
                     await session.execute(select(Document).where(Document.id == doc_id))
@@ -771,10 +1111,10 @@ class IndexManager:
                 if doc.status not in _INDEXABLE_DOC_STATUSES:
                     raise ConflictError(
                         f"当前文档状态为 {doc.status}，"
-                        "仅允许对 EXTRACTED、NEEDS_REVIEW 或 INDEXED 状态文档建索引"
+                        "仅允许对 EXTRACTED 或 INDEXED 状态文档增量热同步"
                     )
-                is_needs_review = doc.status == "NEEDS_REVIEW"
-                was_already_indexed = doc.status == "INDEXED"
+                if doc.status == "NEEDS_REVIEW":
+                    raise ConflictError("NEEDS_REVIEW 文档尚未完成复核，禁止写入结构化台账摘要")
 
                 base_chunks = (
                     await session.execute(
@@ -786,273 +1126,340 @@ class IndexManager:
                         .order_by(DocumentChunk.chunk_index.asc())
                     )
                 ).scalars().all()
+                if not base_chunks:
+                    raise ConflictError("文档无任何可索引切片")
 
-                had_existing_index = was_already_indexed or (
-                    is_needs_review and any(c.chroma_id is not None for c in base_chunks)
-                )
-
-                # NEEDS_REVIEW 文档仅索引纯正文切片供 RAG 问答，严禁写入未复核台账摘要或误标审计同步
-                summary_page_num = 1
-                if is_needs_review:
-                    snapshot_audit_ids: list[int] = []
-                    summary_text: str | None = None
-                else:
-                    # 在构造摘要同一快照点精确记录未同步审计 ID，杜绝误标并发新审计
-                    snapshot_audit_ids = list(
-                        (
-                            await session.execute(
-                                select(AuditLog.id).where(
-                                    AuditLog.doc_id == doc_id,
-                                    AuditLog.vector_synced.is_(False),
-                                )
-                            )
-                        ).scalars().all()
-                    )
-                    summary_text, summary_page_num = await self._build_approved_summary_with_page(
-                        session, doc, base_chunks
-                    )
-
-            target_audit_ids = (
-                []
-                if is_needs_review
-                else sorted(set(snapshot_audit_ids) | set(mark_audit_ids or []))
-            )
-
-            # 准备待向量化的全量切片清单
-            max_idx = max((c.chunk_index for c in base_chunks), default=-1)
-            summary_chunk_id = uuid.uuid4()
-            summary_prefix = (
-                f"[文件: {doc.file_name} | 章节: 结构化台账摘要 | 页码: P{summary_page_num}]"
-            )
-
-            work_items: list[dict[str, Any]] = [
-                {
-                    "chunk_id": c.id,
-                    "doc_id": doc_id,
-                    "file_name": doc.file_name,
-                    "doc_category": doc.doc_category,
-                    "is_summary": False,
-                    "chunk_index": c.chunk_index,
-                    "section_title": c.section_title,
-                    "chunk_type": c.chunk_type,
-                    "context_prefix": c.context_prefix,
-                    "content": c.content,
-                    "page_num": c.page_num,
-                    "bbox": list(c.bbox or []),
-                    "retrieval_text": build_retrieval_text(c.context_prefix, c.content),
-                }
-                for c in base_chunks
-            ]
-            if summary_text:
-                work_items.append(
-                    {
-                        "chunk_id": summary_chunk_id,
-                        "doc_id": doc_id,
-                        "file_name": doc.file_name,
-                        "doc_category": doc.doc_category,
-                        "is_summary": True,
-                        "chunk_index": max_idx + 1,
-                        "section_title": "结构化台账摘要",
-                        "chunk_type": "structured_summary",
-                        "context_prefix": summary_prefix,
-                        "content": summary_text,
-                        "page_num": summary_page_num,
-                        "bbox": [],
-                        "retrieval_text": build_retrieval_text(summary_prefix, summary_text),
-                    }
-                )
-
-            if not work_items:
-                raise ConflictError("文档无任何可索引切片")
-
-            # 首次建索引先置 INDEXING；已建索引与 NEEDS_REVIEW 文档在 Embedding 阶段保持原状态不动
-            index_mutated = False
-            if not had_existing_index and not is_needs_review:
-                async with self._session_factory() as session, session.begin():
-                    await session.execute(
-                        update(Document)
-                        .where(Document.id == doc_id)
-                        .values(status="INDEXING", error_message=None, updated_at=func.now())
-                    )
-
-            try:
-                # 2. 分批有界并发调用外部 Embedding API（不持全局锁，全暂存在内存）
-                batch_size = self._settings.embedding_batch_size
-                batches = [
-                    [item["retrieval_text"] for item in work_items[start : start + batch_size]]
-                    for start in range(0, len(work_items), batch_size)
-                ]
-                sem = asyncio.Semaphore(4)
-
-                async def _embed_one(batch_texts: list[str]) -> list[list[float]]:
-                    async with sem:
-                        emb_res = await self._embedding_provider.embed_texts(batch_texts)
-                        if len(emb_res.vectors) != len(batch_texts):
-                            raise RetrievalError("Embedding 返回向量条数与分批输入不一致")
-                        return emb_res.vectors
-
-                batch_vectors = await asyncio.gather(*(_embed_one(b) for b in batches))
-                all_vectors: list[list[float]] = [
-                    vec for group in batch_vectors for vec in group
-                ]
-
-                # 3. 后台线程批量分词准备 BM25 记录（不阻塞事件循环）
-                bm25_records = await asyncio.to_thread(_build_bm25_records_from_raw, work_items)
-
-                # 4. 全部批次成功后才进入落盘临界区（若为已 INDEXED 文档此时才标 INDEXING）
-                if was_already_indexed:
-                    async with self._session_factory() as session, session.begin():
+                snapshot_audit_ids = list(
+                    (
                         await session.execute(
-                            update(Document)
-                            .where(Document.id == doc_id)
-                            .values(status="INDEXING", error_message=None, updated_at=func.now())
+                            select(AuditLog.id).where(
+                                AuditLog.doc_id == doc_id,
+                                AuditLog.vector_synced.is_(False),
+                            )
                         )
+                    ).scalars().all()
+                )
+                target_audit_ids = sorted(set(snapshot_audit_ids) | set(audit_log_ids or []))
 
-                chroma_ids = [str(item["chunk_id"]) for item in work_items]
-                chroma_docs = [item["retrieval_text"] for item in work_items]
-                chroma_metas = [
-                    {
-                        "doc_id": str(doc_id),
-                        "chunk_id": str(item["chunk_id"]),
-                        "doc_category": doc.doc_category,
-                        "chunk_type": item["chunk_type"],
-                        "page_num": int(item["page_num"]),
-                    }
-                    for item in work_items
-                ]
-
-                def _sync_chroma() -> None:
-                    with self._chroma_lock:
-                        collection = self._get_collection()
-                        collection.delete(where={"doc_id": str(doc_id)})
-                        collection.upsert(
-                            ids=chroma_ids,
-                            embeddings=all_vectors,
-                            documents=chroma_docs,
-                            metadatas=chroma_metas,
+                max_idx = max((c.chunk_index for c in base_chunks), default=-1)
+                summary_item: dict[str, Any] | None = None
+                if summary_chunk is not None:
+                    if isinstance(summary_chunk, DocumentChunk):
+                        s_content = (summary_chunk.content or "").strip()
+                        s_page = int(summary_chunk.page_num or 1)
+                        s_title = summary_chunk.section_title or "结构化台账摘要"
+                        s_prefix = summary_chunk.context_prefix or (
+                            f"[文件: {doc.file_name} | 章节: {s_title} | 页码: P{s_page}]"
                         )
+                        s_id = summary_chunk.id or uuid.uuid4()
+                        s_idx = (
+                            int(summary_chunk.chunk_index)
+                            if summary_chunk.chunk_index is not None
+                            else max_idx + 1
+                        )
+                    else:
+                        s_content = str(summary_chunk.get("content") or "").strip()
+                        s_page = int(summary_chunk.get("page_num") or 1)
+                        s_title = str(summary_chunk.get("section_title") or "结构化台账摘要")
+                        s_prefix = str(
+                            summary_chunk.get("context_prefix")
+                            or f"[文件: {doc.file_name} | 章节: {s_title} | 页码: P{s_page}]"
+                        )
+                        raw_id = summary_chunk.get("chunk_id") or summary_chunk.get("id")
+                        s_id = (
+                            raw_id
+                            if isinstance(raw_id, uuid.UUID)
+                            else (uuid.UUID(str(raw_id)) if raw_id else uuid.uuid4())
+                        )
+                        s_idx = int(summary_chunk.get("chunk_index", max_idx + 1))
 
-                index_mutated = True
-                try:
-                    await asyncio.to_thread(_sync_chroma)
-                except Exception as exc:
-                    raise RetrievalError(f"Chroma 向量写入失败：{exc}") from exc
-
-                # 5. Copy-on-Write 原子切换内存 BM25 快照
-                await self._bm25.upsert_doc_records(doc_id, bm25_records)
-
-                # 6. 最后单事务提交 PG（替换摘要、回填 chroma_id、置 INDEXED 与精确审计同步）
-                synced_audits = 0
-                async with self._session_factory() as session, session.begin():
-                    await session.execute(
-                        delete(DocumentChunk).where(
-                            DocumentChunk.doc_id == doc_id,
-                            DocumentChunk.chunk_type == "structured_summary",
+                    if s_content:
+                        summary_item = {
+                            "chunk_id": s_id,
+                            "doc_id": doc_id,
+                            "file_name": doc.file_name,
+                            "doc_category": doc.doc_category,
+                            "chunk_index": s_idx,
+                            "section_title": s_title,
+                            "chunk_type": "structured_summary",
+                            "context_prefix": s_prefix,
+                            "content": s_content,
+                            "page_num": s_page,
+                            "bbox": [],
+                            "retrieval_text": build_retrieval_text(s_prefix, s_content),
+                        }
+                else:
+                    summary_text, summary_page_num = (
+                        await self._build_approved_summary_with_page(
+                            session, doc, list(base_chunks)
                         )
                     )
                     if summary_text:
-                        session.add(
-                            DocumentChunk(
-                                id=summary_chunk_id,
-                                doc_id=doc_id,
-                                chunk_index=max_idx + 1,
-                                section_title="结构化台账摘要",
-                                chunk_type="structured_summary",
-                                context_prefix=summary_prefix,
-                                content=summary_text,
-                                page_num=summary_page_num,
-                                bbox=[],
-                                chroma_id=str(summary_chunk_id),
-                            )
+                        s_id = uuid.uuid4()
+                        s_prefix = (
+                            f"[文件: {doc.file_name} | 章节: 结构化台账摘要 "
+                            f"| 页码: P{summary_page_num}]"
                         )
+                        summary_item = {
+                            "chunk_id": s_id,
+                            "doc_id": doc_id,
+                            "file_name": doc.file_name,
+                            "doc_category": doc.doc_category,
+                            "chunk_index": max_idx + 1,
+                            "section_title": "结构化台账摘要",
+                            "chunk_type": "structured_summary",
+                            "context_prefix": s_prefix,
+                            "content": summary_text,
+                            "page_num": summary_page_num,
+                            "bbox": [],
+                            "retrieval_text": build_retrieval_text(s_prefix, summary_text),
+                        }
 
-                    for item in work_items:
-                        if not item["is_summary"]:
-                            await session.execute(
-                                update(DocumentChunk)
-                                .where(DocumentChunk.id == item["chunk_id"])
-                                .values(chroma_id=str(item["chunk_id"]))
-                            )
+            # 校验正文切片是否均已建立 Chroma 向量；若缺失则安全回退全量建索引
+            all_base_have_chroma_id = all(c.chroma_id is not None for c in base_chunks)
+            expected_base_ids = [str(c.id) for c in base_chunks]
+            base_present_in_chroma = False
+            if all_base_have_chroma_id:
 
-                    final_doc_status = "NEEDS_REVIEW" if is_needs_review else "INDEXED"
-                    await session.execute(
-                        update(Document)
-                        .where(Document.id == doc_id)
-                        .values(status=final_doc_status, error_message=None, updated_at=func.now())
-                    )
+                def _check_base_in_chroma() -> bool:
+                    with self._chroma_lock:
+                        collection = self._get_collection()
+                        if int(collection.count()) == 0:
+                            return False
+                        got = collection.get(ids=expected_base_ids, include=[])
+                        found = {str(x) for x in (got.get("ids") or [])}
+                        return set(expected_base_ids).issubset(found)
 
-                    if target_audit_ids:
-                        audit_upd = await session.execute(
-                            update(AuditLog)
-                            .where(
-                                AuditLog.doc_id == doc_id,
-                                AuditLog.id.in_(target_audit_ids),
-                                AuditLog.vector_synced.is_(False),
-                            )
-                            .values(vector_synced=True)
-                        )
-                        synced_audits = int(audit_upd.rowcount or 0)
+                base_present_in_chroma = await asyncio.to_thread(_check_base_in_chroma)
 
-                return DocumentIndexResponse(
-                    doc_id=doc_id,
-                    status=final_doc_status,
-                    indexed_chunks=len(work_items),
-                    has_structured_summary=bool(summary_text),
-                    vector_synced_audits=synced_audits,
+            if not base_present_in_chroma:
+                return await self._index_document_locked(
+                    doc_id,
+                    mark_audit_ids=target_audit_ids,
+                    failure_status="EXTRACTED",
                 )
-            except Exception as exc:
-                # 重索引/热同步在 Embedding 阶段（尚未改动旧索引）失败时，严禁删掉健康旧向量
-                if had_existing_index and not index_mutated:
-                    logger.warning(
-                        "Re-index failed before mutating existing healthy index for doc %s: %s",
-                        doc_id,
-                        self._sanitize_index_error(exc),
-                    )
-                    raise
 
-                # 首次建索引或写入半失败：清除残余向量与 BM25，置失败态（NEEDS_REVIEW 维持待复核态）
-                await self._cleanup_chroma_doc_safe(doc_id)
-                await self._bm25.remove_doc(doc_id)
-                err_msg = f"向量建索引失败：{self._sanitize_index_error(exc)}"[:500]
-                target_fail_status = "NEEDS_REVIEW" if is_needs_review else failure_status
-                try:
-                    async with self._session_factory() as session, session.begin():
-                        await session.execute(
-                            delete(DocumentChunk).where(
-                                DocumentChunk.doc_id == doc_id,
-                                DocumentChunk.chunk_type == "structured_summary",
-                            )
+            # 第 1 步（锁外网络 I/O）：仅对单条 structured_summary 调用 1 次 Embedding API
+            summary_vector: list[float] | None = None
+            summary_bm25_record: BM25ChunkRecord | None = None
+            if summary_item is not None:
+                emb_res = await self._embedding_provider.embed_texts(
+                    [summary_item["retrieval_text"]]
+                )
+                if len(emb_res.vectors) != 1:
+                    raise RetrievalError("摘要增量 Embedding 返回向量条数异常")
+                summary_vector = emb_res.vectors[0]
+                summary_bm25_record = (
+                    await asyncio.to_thread(_build_bm25_records_from_raw, [summary_item])
+                )[0]
+
+            # 第 2 步（细粒度锁内局部更新 Chroma）：仅替换 structured_summary，严禁触碰正文向量
+            def _sync_summary_chroma() -> None:
+                with self._chroma_lock:
+                    collection = self._get_collection()
+                    existing = collection.get(
+                        where={
+                            "$and": [
+                                {"doc_id": str(doc_id)},
+                                {"chunk_type": "structured_summary"},
+                            ]
+                        },
+                        include=[],
+                    )
+                    old_summary_ids = [str(x) for x in (existing.get("ids") or [])]
+                    if old_summary_ids:
+                        collection.delete(ids=old_summary_ids)
+                    if summary_item is not None and summary_vector is not None:
+                        collection.upsert(
+                            ids=[str(summary_item["chunk_id"])],
+                            embeddings=[summary_vector],
+                            documents=[summary_item["retrieval_text"]],
+                            metadatas=[
+                                {
+                                    "doc_id": str(doc_id),
+                                    "chunk_id": str(summary_item["chunk_id"]),
+                                    "doc_category": doc.doc_category,
+                                    "chunk_type": "structured_summary",
+                                    "page_num": int(summary_item["page_num"]),
+                                }
+                            ],
                         )
-                        await session.execute(
-                            update(DocumentChunk)
-                            .where(DocumentChunk.doc_id == doc_id)
-                            .values(chroma_id=None)
+
+            try:
+                await asyncio.to_thread(_sync_summary_chroma)
+            except Exception as exc:
+                raise RetrievalError(f"Chroma 摘要增量写入失败：{exc}") from exc
+
+            # 第 3 步（CoW 局部刷新 BM25）：仅替换摘要词条（若正文不在内存则补齐，零重嵌）
+            base_uuid_set = {c.id for c in base_chunks}
+            if await self._bm25.has_doc_chunks(doc_id, base_uuid_set):
+                await self._bm25.upsert_doc_summary(doc_id, summary_bm25_record)
+            else:
+                raw_base_items = [
+                    {
+                        "chunk_id": c.id,
+                        "doc_id": doc_id,
+                        "file_name": doc.file_name,
+                        "doc_category": doc.doc_category,
+                        "chunk_type": c.chunk_type,
+                        "page_num": c.page_num,
+                        "section_title": c.section_title,
+                        "context_prefix": c.context_prefix,
+                        "content": c.content,
+                        "bbox": list(c.bbox or []),
+                        "chunk_index": c.chunk_index,
+                        "table_group_id": c.table_group_id,
+                        "retrieval_text": build_retrieval_text(c.context_prefix, c.content),
+                    }
+                    for c in base_chunks
+                ]
+                base_bm25_records = await asyncio.to_thread(
+                    _build_bm25_records_from_raw, raw_base_items
+                )
+                if summary_bm25_record is not None:
+                    base_bm25_records.append(summary_bm25_record)
+                await self._bm25.upsert_doc_records(doc_id, base_bm25_records)
+
+            # 第 4 步（精确回写 PG 摘要切片、文档状态与审计 vector_synced）
+            synced_audits = 0
+            async with self._session_factory() as session, session.begin():
+                await session.execute(
+                    delete(DocumentChunk).where(
+                        DocumentChunk.doc_id == doc_id,
+                        DocumentChunk.chunk_type == "structured_summary",
+                    )
+                )
+                if summary_item is not None:
+                    session.add(
+                        DocumentChunk(
+                            id=summary_item["chunk_id"],
+                            doc_id=doc_id,
+                            chunk_index=summary_item["chunk_index"],
+                            section_title=summary_item["section_title"],
+                            chunk_type="structured_summary",
+                            context_prefix=summary_item["context_prefix"],
+                            content=summary_item["content"],
+                            page_num=summary_item["page_num"],
+                            bbox=[],
+                            chroma_id=str(summary_item["chunk_id"]),
                         )
-                        await session.execute(
-                            update(Document)
-                            .where(Document.id == doc_id)
-                            .values(
-                                status=target_fail_status,
-                                error_message=err_msg,
-                                updated_at=func.now(),
-                            )
+                    )
+
+                await session.execute(
+                    update(Document)
+                    .where(Document.id == doc_id)
+                    .values(status="INDEXED", error_message=None, updated_at=func.now())
+                )
+
+                if target_audit_ids:
+                    audit_upd = await session.execute(
+                        update(AuditLog)
+                        .where(
+                            AuditLog.doc_id == doc_id,
+                            AuditLog.id.in_(target_audit_ids),
+                            AuditLog.vector_synced.is_(False),
                         )
-                except Exception:
-                    logger.exception("Failed to record indexing failure state for doc %s", doc_id)
-                raise
+                        .values(vector_synced=True)
+                    )
+                    synced_audits = int(audit_upd.rowcount or 0)
+
+            return DocumentIndexResponse(
+                doc_id=doc_id,
+                status="INDEXED",
+                indexed_chunks=len(base_chunks) + (1 if summary_item is not None else 0),
+                has_structured_summary=summary_item is not None,
+                vector_synced_audits=synced_audits,
+            )
+
+    async def fetch_table_group_siblings(
+        self,
+        doc_id: uuid.UUID,
+        table_group_id: str,
+    ) -> list[BM25ChunkRecord]:
+        """从 PG 补拉同一 (doc_id, table_group_id) 的拆分表格兄弟块（按 chunk_index 升序）。"""
+        if not table_group_id:
+            return []
+        async with self._session_factory() as session:
+            stmt = (
+                select(DocumentChunk, Document.file_name, Document.doc_category)
+                .join(Document, DocumentChunk.doc_id == Document.id)
+                .where(
+                    DocumentChunk.doc_id == doc_id,
+                    DocumentChunk.table_group_id == table_group_id,
+                    DocumentChunk.chunk_type == "table",
+                )
+                .order_by(DocumentChunk.chunk_index.asc())
+            )
+            rows = (await session.execute(stmt)).all()
+        return [
+            BM25ChunkRecord(
+                chunk_id=chunk.id,
+                doc_id=chunk.doc_id,
+                file_name=file_name,
+                doc_category=doc_category,
+                chunk_type=chunk.chunk_type,
+                page_num=int(chunk.page_num),
+                section_title=chunk.section_title,
+                context_prefix=chunk.context_prefix,
+                content=chunk.content,
+                bbox=list(chunk.bbox or []),
+                tokens=[],
+                chunk_index=int(chunk.chunk_index),
+                table_group_id=chunk.table_group_id,
+            )
+            for chunk, file_name, doc_category in rows
+        ]
+
+    async def fetch_chunk_by_index(
+        self,
+        doc_id: uuid.UUID,
+        chunk_index: int,
+    ) -> BM25ChunkRecord | None:
+        """从 PG 按 (doc_id, chunk_index) 精确补拉相邻正文/表格块（排除 structured_summary）。"""
+        if chunk_index < 0:
+            return None
+        async with self._session_factory() as session:
+            stmt = (
+                select(DocumentChunk, Document.file_name, Document.doc_category)
+                .join(Document, DocumentChunk.doc_id == Document.id)
+                .where(
+                    DocumentChunk.doc_id == doc_id,
+                    DocumentChunk.chunk_index == chunk_index,
+                    DocumentChunk.chunk_type != "structured_summary",
+                )
+            )
+            row = (await session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        chunk, file_name, doc_category = row
+        return BM25ChunkRecord(
+            chunk_id=chunk.id,
+            doc_id=chunk.doc_id,
+            file_name=file_name,
+            doc_category=doc_category,
+            chunk_type=chunk.chunk_type,
+            page_num=int(chunk.page_num),
+            section_title=chunk.section_title,
+            context_prefix=chunk.context_prefix,
+            content=chunk.content,
+            bbox=list(chunk.bbox or []),
+            tokens=[],
+            chunk_index=int(chunk.chunk_index),
+            table_group_id=chunk.table_group_id,
+        )
 
     async def sync_after_review(self, doc_id: uuid.UUID, audit_id: int) -> None:
         """
         接入 02 预留的 post_review_sync_hook：
-        - 成功后重建 structured_summary 并热同步三方存储，置 audit_logs.vector_synced=TRUE；
-        - 若外部 Embedding API 故障，不回滚已提交的人工复核台账，清理残余向量并保留 EXTRACTED
-          与 vector_synced=FALSE 以便手动 /index 补偿。
+        - 优先通过 Chunk 级增量热同步（sync_structured_summary）仅嵌入 structured_summary
+          并置 vector_synced=TRUE；
+        - 若外部 Embedding API 故障，不回滚已提交的人工复核台账，不删除已有正文或旧摘要向量，
+          保持 EXTRACTED 与 vector_synced=FALSE 以便手动 /index 补偿。
         """
         try:
-            await self.index_document(
+            await self.sync_structured_summary(
                 doc_id,
-                mark_audit_ids=[audit_id],
-                failure_status="EXTRACTED",
+                audit_log_ids=[audit_id],
             )
         except Exception as exc:
             logger.warning(

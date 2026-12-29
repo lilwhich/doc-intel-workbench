@@ -105,6 +105,15 @@ async def _seed_financial_metrics_sample(db_manager: DatabaseManager) -> uuid.UU
                 ),
                 FinancialMetricsLedger(
                     source_doc_id=doc_id,
+                    entity_name="示例独立主体",
+                    fiscal_period="2024-FY",
+                    metric_name="自定义补充指标",
+                    metric_value=Decimal("123.0000"),
+                    metric_unit="COUNT",
+                    review_status="AUTO_APPROVED",
+                ),
+                FinancialMetricsLedger(
+                    source_doc_id=doc_id,
                     entity_name="南方黑芝麻集团股份有限公司（合并）",
                     fiscal_period="2024-FY",
                     metric_name="待复核测试指标",
@@ -178,7 +187,8 @@ async def test_migration_005_idempotent_creates_approved_views_and_reporting_sco
     assert scope_map[("南方黑芝麻集团股份有限公司（母公司）", "营业收入")] == "parent"
     assert scope_map[("南方黑芝麻集团股份有限公司（合并）", "食品业-营业收入")] == "segment"
     assert scope_map[("南方黑芝麻集团股份有限公司（合并）", "分部间抵销-营业收入")] == "segment"
-    assert scope_map[("示例独立主体", "营业收入")] == "other"
+    assert scope_map[("示例独立主体", "营业收入")] == "consolidated"
+    assert scope_map[("示例独立主体", "自定义补充指标")] == "other"
 
 
 @pytest.mark.asyncio

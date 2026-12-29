@@ -32,7 +32,10 @@ from app.services.cleaning.precedence import resolve_financial_metric_precedence
 from app.services.cleaning.registry import (
     detect_monetary_unit_multiplier,
     detect_table_context_monetary_unit,
+    extract_entity_scope_suffix,
     infer_document_fiscal_period,
+    infer_document_legal_entity,
+    is_generic_financial_entity,
     raw_amount_has_scale_unit,
     resolve_relative_fiscal_period,
 )
@@ -121,15 +124,19 @@ def _clean_financial_bundle_with_context(
     engine: DeclarativeCleaningEngine,
     chunks_by_idx: dict[int, ChunkSourceRef],
     doc_fiscal_period: str | None,
+    doc_legal_entity: str | None = None,
 ) -> RecordCleaningResult:
     """
-    清洗单条财报记录前，应用两项确定性上下文增强（不篡改 bundle.fields 以保持 TIER2 原文核验严格）：
-    1. 相对期间归一化：“本报告期/本报告期末/上年度末”基于文档明确报告期解析；
-    2. 表头金额量级单位继承：当来源表/指标名明确声明“单位：万元/千元/亿元”而 LLM 遗漏或
-       退回默认“元/CNY”时，确定性补齐表级单位并落盘血缘，杜绝 1,000× / 10,000× 静默错账。
+    清洗单条财报记录前，应用三项确定性上下文增强（不篡改 bundle.fields 以保持 TIER2 原文核验严格）：
+    1. 泛称实体自动回填：命中“本集团/本公司/本行”等黑名单时，尝试用前 3 页或文件名提取的
+       法定公司全称回填（保留括号口径后缀）；无法提取则透传触发 TIER1_RULE 复核；
+    2. 相对期间归一化：“本报告期/本报告期末/上年度末”基于文档明确报告期解析；
+    3. 表头金额量级单位继承：当来源表/指标名明确声明“单位：百万元/万元/千元/亿元”而 LLM
+       遗漏或退回默认“元/CNY”时，确定性补齐表级单位并落盘血缘，杜绝量级静默错账。
     """
     raw_inputs: list[RawFieldInput] = []
     lineage_notes: dict[str, list[str]] = {}
+    original_raw_values: dict[str, str | None] = {}
     has_unit_field = False
     unit_idx: int | None = None
     unit_raw_val: str | None = None
@@ -138,7 +145,17 @@ def _clean_financial_bundle_with_context(
     for f in bundle.fields:
         canonical = engine.resolve_field_name(f.raw_key)
         val = f.raw_value
-        if canonical == "fiscal_period" and val:
+        if canonical in {"entity_name", "metric_name"} and canonical not in original_raw_values:
+            original_raw_values[canonical] = val
+        if canonical == "entity_name" and val and is_generic_financial_entity(val):
+            if doc_legal_entity:
+                scope_suffix = extract_entity_scope_suffix(val)
+                backfilled = f"{doc_legal_entity}{scope_suffix}"
+                lineage_notes.setdefault("entity_name", []).append(
+                    f"context_entity:backfilled_{val.strip()}->{backfilled}"
+                )
+                val = backfilled
+        elif canonical == "fiscal_period" and val:
             resolved_p = resolve_relative_fiscal_period(val, doc_fiscal_period)
             if resolved_p:
                 lineage_notes.setdefault("fiscal_period", []).append(
@@ -192,6 +209,9 @@ def _clean_financial_bundle_with_context(
                 lineage_notes.setdefault("metric_value", []).append(tag)
 
     result = engine.clean_record(raw_inputs)
+    for fname, orig_raw in original_raw_values.items():
+        if fname in result.fields and orig_raw is not None:
+            result.fields[fname].raw_value = orig_raw
     for fname, notes in lineage_notes.items():
         if fname in result.fields:
             result.fields[fname].applied_rules.extend(notes)
@@ -526,15 +546,17 @@ class ExtractionPipeline:
                     )
                     total_reviews += 1
                 else:
-                    # 1. 先逐条完成单记录清洗（含表头单位继承与相对报告期归一化，暂不跑跨记录勾稽）
+                    # 1. 先逐条完成单记录清洗（含泛称主体回填、表头单位继承与相对报告期归一化）
                     chunks_by_idx = {c.chunk_index: c for c in chunks}
                     doc_fiscal_period = infer_document_fiscal_period(file_name)
+                    doc_legal_entity = infer_document_legal_entity(file_name, chunks)
                     raw_cleaning_results = [
                         _clean_financial_bundle_with_context(
                             b,
                             engine=engine,
                             chunks_by_idx=chunks_by_idx,
                             doc_fiscal_period=doc_fiscal_period,
+                            doc_legal_entity=doc_legal_entity,
                         )
                         for b in bundles
                     ]
@@ -591,13 +613,25 @@ class ExtractionPipeline:
                                 field_evidence = _build_field_evidence(
                                     cleaning_res, gate_res, anchored_by_field
                                 )
+                                entity_raw_field = cleaning_res.fields.get("entity_name")
+                                metric_raw_field = cleaning_res.fields.get("metric_name")
                                 session.add(
                                     FinancialMetricsLedger(
                                         id=record_id,
                                         source_doc_id=doc_id,
                                         entity_name=entity,
+                                        entity_name_raw=(
+                                            entity_raw_field.raw_value
+                                            if entity_raw_field is not None
+                                            else None
+                                        ),
                                         fiscal_period=period,
                                         metric_name=metric_name,
+                                        metric_name_raw=(
+                                            metric_raw_field.raw_value
+                                            if metric_raw_field is not None
+                                            else None
+                                        ),
                                         metric_value=metric_val,
                                         metric_unit=safe.get("metric_unit") or "CNY",
                                         review_status=review_status,

@@ -95,3 +95,4 @@ class ChunkDraft(BaseModel):
     page_num: int = Field(ge=1)
     bbox: list[BBox] = Field(default_factory=list)
     ocr_confidence: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("1"))
+    table_group_id: str | None = None

@@ -23,6 +23,8 @@ _ARABIC_SUBHEADING_RE = re.compile(r"^\d+、[\u4e00-\u9fff].*$")
 _CN_ARTICLE_HEADING_RE = re.compile(
     r"^第[一二三四五六七八九十百千0-9]+条(?:[\s：:]+(.*))?$"
 )
+_CN_PAREN_HEADING_RE = re.compile(r"^[（(][一二三四五六七八九十]+[）)].+")
+_CN_PAREN_DISALLOWED_PUNCT_RE = re.compile(r"[，,。.;；：:？?！!]")
 _INLINE_ARTICLE_PUNCT = (
     "，", ",", "。", "；", ";", "：", ":", "、",
     "《", "》", "（", "）", "(", ")", "“", "”",
@@ -30,6 +32,22 @@ _INLINE_ARTICLE_PUNCT = (
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；\n])|(?<!\d)(?<=[.!?])\s+")
 _MD_SEPARATOR_RE = re.compile(r"^\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$")
+_PRE_TABLE_PREFIX_RE = re.compile(
+    r"^(?:附?表\s*\d+|附件\s*\d+|(?:货币|貨幣|金额|金額|计量|計量)?[单單]位|（续表|\(续表)"
+)
+_PRE_TABLE_SENTENCE_END = ("。", "！", "!", "？", "?", "；", ";")
+
+
+def _is_pre_table_short_attr(text: str) -> bool:
+    """判断同页紧邻表格前的短文本是否属于表前属性行、表名或单位声明（<= 40 字符）。"""
+    cleaned = text.strip()
+    if not cleaned or len(cleaned) > 40 or "\n" in cleaned:
+        return False
+    if ":" in cleaned or "：" in cleaned:
+        return True
+    if _PRE_TABLE_PREFIX_RE.match(cleaned):
+        return True
+    return not cleaned.endswith(_PRE_TABLE_SENTENCE_END)
 
 
 @dataclass
@@ -76,6 +94,12 @@ def detect_heading_level(block: ParsedBlock) -> int | None:
                 ):
                     return None
                 return level
+            # 对中文括弧编号（如 `（一）`/`（二）`/`（四）`）：仅当为独立短行（<= 20 字符）
+            # 且不含句内标点（，,。.;；：:？?！!）时才识别为标题，避免长条款污染 section_title
+            if _CN_PAREN_HEADING_RE.match(text):
+                if len(text) <= 20 and not _CN_PAREN_DISALLOWED_PUNCT_RE.search(text):
+                    return level
+                return None
             # 对数字子条款（如 3.1 / 4.2 / 5.1）：含句内标点（：/，/；）或超 35 字视为条款正文，
             # 严禁吞入 section_title 导致首行金额/税率/条件从原始 content 中丢失
             if (
@@ -228,6 +252,7 @@ def chunk_document(
     current_section = ""
     text_buffer: list[_TextUnit] = []
     drafts: list[ChunkDraft] = []
+    table_group_seq = 0
 
     def emit_chunk(
         *,
@@ -237,6 +262,7 @@ def chunk_document(
         page_num: int,
         bboxes: list[BBox],
         ocr_confidence: Decimal | None = None,
+        table_group_id: str | None = None,
     ) -> None:
         cleaned = content.strip()
         if not cleaned:
@@ -252,6 +278,7 @@ def chunk_document(
                 page_num=safe_page,
                 bbox=_dedupe_and_sort_bboxes(bboxes),
                 ocr_confidence=ocr_confidence,
+                table_group_id=table_group_id,
             )
         )
 
@@ -347,14 +374,39 @@ def chunk_document(
             continue
 
         if block.block_type == "table":
+            # 表前短句绑定：仅同页紧邻表格前的属性行/表名/单位声明（<= 40 字符），严禁跨页合并
+            pre_table_prefix = ""
+            pre_table_bboxes: list[BBox] = []
+            if (
+                text_buffer
+                and text_buffer[-1].page_num == block.page_num
+                and _is_pre_table_short_attr(text_buffer[-1].text)
+            ):
+                bound_unit = text_buffer.pop()
+                pre_table_prefix = bound_unit.text.strip()
+                pre_table_bboxes = [b for b in bound_unit.bboxes if b.page == block.page_num]
+
             flush_text_buffer(current_section)
-            for sub_table in _split_markdown_table(raw_text, table_max):
+            sub_tables = _split_markdown_table(raw_text, table_max)
+            group_id: str | None = None
+            if len(sub_tables) > 1:
+                table_group_seq += 1
+                group_id = f"tbl_{table_group_seq}"
+
+            for sub_idx, sub_table in enumerate(sub_tables):
+                if sub_idx == 0 and pre_table_prefix:
+                    sub_content = f"{pre_table_prefix}\n{sub_table}"
+                    sub_bboxes = [*pre_table_bboxes, *block.bbox]
+                else:
+                    sub_content = sub_table
+                    sub_bboxes = list(block.bbox)
                 emit_chunk(
                     chunk_type="table",
-                    content=sub_table,
+                    content=sub_content,
                     section_title=current_section,
                     page_num=block.page_num,
-                    bboxes=block.bbox,
+                    bboxes=sub_bboxes,
+                    table_group_id=group_id,
                 )
             continue
 

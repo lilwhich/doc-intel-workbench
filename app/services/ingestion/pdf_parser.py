@@ -68,6 +68,246 @@ _PDFPLUMBER_TABLE_SETTINGS: dict[str, int] = {
     "join_tolerance": 3,
 }
 
+_BORDERLESS_TABLE_SETTINGS: dict[str, str | int] = {
+    "vertical_strategy": "text",
+    "horizontal_strategy": "lines",
+    "snap_tolerance": 3,
+    "join_tolerance": 3,
+    "intersection_y_tolerance": 8,
+}
+
+_STROKE_CHAR_DEDUPE_TOLERANCE = 0.8
+_FINANCIAL_TABLE_ANCHOR_RE = re.compile(
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]"
+    r"|人民币\s*(?:百万元|万元|千元|亿元|元)"
+    r"|人民幣\s*(?:百萬元|萬元|千元|億元|元)"
+    r"|营业收入|營業收入|净利润|淨利潤|主要会计数据|主要會計數據"
+    r"|项目|項目)"
+)
+_NUMERIC_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])\d[\d,]*(?:\.\d+)?%?")
+_TOC_DOT_LEADER_RE = re.compile(r"[.·…]{6,}")
+_ADJACENT_DUP_CHAR_RE = re.compile(r"(\S)\1")
+
+
+def dedupe_overlapping_char_records(
+    chars: list[tuple[str, float, float]],
+    *,
+    tolerance: float = _STROKE_CHAR_DEDUPE_TOLERANCE,
+) -> list[tuple[str, float, float]]:
+    """
+    基于字符坐标去重 PDF 描边伪加粗产生的同坐标重影字符（如 期期次次 -> 期次）：
+    仅当同一字符与已保留同类字符的 |dx| < tolerance 且 |dy| < tolerance（默认 0.8 pt）时剔除；
+    正常连续重复字（如 1000、2024、年年）因水平字距显著大于 0.8 pt，100% 完整保留。
+    """
+    seen_buckets: dict[tuple[str, int], list[tuple[float, float]]] = {}
+    kept: list[tuple[str, float, float]] = []
+    bucket_size = max(tolerance * 2.0, 1.0)
+
+    for text, x0, top in chars:
+        if not text or not text.strip():
+            kept.append((text, x0, top))
+            continue
+
+        b_y = int(math.floor(top / bucket_size))
+        is_dup = False
+        for dy in (-1, 0, 1):
+            for sx, sy in seen_buckets.get((text, b_y + dy), ()):
+                if abs(x0 - sx) < tolerance and abs(top - sy) < tolerance:
+                    is_dup = True
+                    break
+            if is_dup:
+                break
+        if is_dup:
+            continue
+
+        seen_buckets.setdefault((text, b_y), []).append((x0, top))
+        kept.append((text, x0, top))
+
+    return kept
+
+
+def _make_electronic_page_object_filter(
+    *,
+    tolerance: float = _STROKE_CHAR_DEDUPE_TOLERANCE,
+):
+    """
+    构造单页 pdfplumber 对象过滤器：
+    1. 过滤 Word/WPS 纯填充底纹矩形（_keep_non_shading_objects）；
+    2. 对同页坐标重合（|dx| < 0.8pt 且 |dy| < 0.8pt）的描边伪加粗重影字符执行去重。
+    """
+    seen_buckets: dict[tuple[str, int], list[tuple[float, float]]] = {}
+    bucket_size = max(tolerance * 2.0, 1.0)
+
+    def _keep_object(obj: dict) -> bool:
+        if not _keep_non_shading_objects(obj):
+            return False
+        if obj.get("object_type") == "char":
+            text = str(obj.get("text") or "")
+            if text.strip():
+                x0 = float(obj["x0"])
+                top = float(obj["top"])
+                b_y = int(math.floor(top / bucket_size))
+                for dy in (-1, 0, 1):
+                    for sx, sy in seen_buckets.get((text, b_y + dy), ()):
+                        if abs(x0 - sx) < tolerance and abs(top - sy) < tolerance:
+                            return False
+                seen_buckets.setdefault((text, b_y), []).append((x0, top))
+        return True
+
+    return _keep_object
+
+
+def _extract_deduped_fitz_line_text(fitz_page: fitz.Page, line: dict) -> str:
+    """
+    提取 PyMuPDF 单行文本，并按需防御描边伪加粗重影字符：
+    - 99% 无重复字符/无重叠 span 的常规行直接拼接 spans，零额外开销；
+    - 仅当存在同坐标重叠 span 或相邻重复非空白字符时，对该行裁剪区域提取 rawdict 字符坐标，
+      按 < 0.8 pt 容差剔除重影字符，正常连续字符（1000/2024/年年）不受影响。
+    """
+    spans = line.get("spans") or []
+    raw_line_text = "".join(str(span.get("text") or "") for span in spans).strip()
+    if not raw_line_text:
+        return ""
+
+    has_overlapping_span = False
+    prev_box: tuple[float, float] | None = None
+    for span in spans:
+        sb = span.get("bbox")
+        if sb and len(sb) == 4:
+            sx0, sy0 = float(sb[0]), float(sb[1])
+            if (
+                prev_box is not None
+                and abs(sx0 - prev_box[0]) < _STROKE_CHAR_DEDUPE_TOLERANCE
+                and abs(sy0 - prev_box[1]) < _STROKE_CHAR_DEDUPE_TOLERANCE
+            ):
+                has_overlapping_span = True
+                break
+            prev_box = (sx0, sy0)
+
+    if not has_overlapping_span and not _ADJACENT_DUP_CHAR_RE.search(raw_line_text):
+        return raw_line_text
+
+    lb = line.get("bbox")
+    if not lb or len(lb) != 4:
+        return raw_line_text
+
+    clip_rect = fitz.Rect(
+        float(lb[0]) - 1.0,
+        float(lb[1]) - 1.0,
+        float(lb[2]) + 1.0,
+        float(lb[3]) + 1.0,
+    )
+    rawdict = fitz_page.get_text("rawdict", clip=clip_rect)
+    char_records: list[tuple[str, float, float]] = []
+    for blk in rawdict.get("blocks") or []:
+        if blk.get("type") != 0:
+            continue
+        for r_line in blk.get("lines") or []:
+            for span in r_line.get("spans") or []:
+                for ch in span.get("chars") or []:
+                    c_text = str(ch.get("c") or "")
+                    cb = ch.get("bbox")
+                    if not cb or len(cb) != 4:
+                        continue
+                    char_records.append((c_text, float(cb[0]), float(cb[1])))
+
+    if not char_records:
+        return raw_line_text
+
+    # 按行内坐标从左到右稳定排序后再按 < 0.8pt 去重，防止两遍绘制顺序错位导致叠字
+    char_records.sort(key=lambda item: (round(item[2] / 3.0), item[1]))
+    deduped = dedupe_overlapping_char_records(char_records)
+    cleaned = "".join(item[0] for item in deduped).strip()
+    return cleaned or raw_line_text
+
+
+def _has_horizontal_rule_lines(plumber_page) -> bool:
+    """快速检查页面是否存在至少 2 条有效水平线（宽 >= 40pt、高 <= 3pt），避免无横线页空跑。"""
+    h_count = 0
+    for ln in getattr(plumber_page, "lines", None) or ():
+        width = abs(float(ln["x1"]) - float(ln["x0"]))
+        height = abs(float(ln["bottom"]) - float(ln["top"]))
+        if width >= 40.0 and height <= 3.0:
+            h_count += 1
+            if h_count >= 2:
+                return True
+    for rect in getattr(plumber_page, "rects", None) or ():
+        width = abs(float(rect["x1"]) - float(rect["x0"]))
+        height = abs(float(rect["bottom"]) - float(rect["top"]))
+        if width >= 40.0 and height <= 3.0:
+            h_count += 1
+            if h_count >= 2:
+                return True
+    return False
+
+
+def _has_consecutive_numeric_rows(raw_page_text: str, *, min_rows: int = 3) -> bool:
+    """检测页面文本是否存在连续 >= min_rows 行包含多列数字（或财报按列堆叠的连续多数字行）。"""
+    lines = [ln.strip() for ln in raw_page_text.splitlines() if ln.strip()]
+    consec_multi = 0
+    consec_single_amount = 0
+    for line in lines:
+        nums = _NUMERIC_TOKEN_RE.findall(line)
+        if len(nums) >= 2:
+            consec_multi += 1
+            if consec_multi >= min_rows:
+                return True
+        else:
+            consec_multi = 0
+
+        # 兼容部分无竖线财报经纯文本按列读取时每行 1 个金额/百分比的形态
+        if len(nums) == 1 and ("," in nums[0] or "." in nums[0]) and len(line) <= 24:
+            consec_single_amount += 1
+            if consec_single_amount >= min_rows * 2:
+                return True
+        else:
+            consec_single_amount = 0
+    return False
+
+
+def _should_try_borderless_table_fallback(
+    raw_page_text: str,
+    *,
+    doc_category: str | None,
+) -> bool:
+    """
+    受门控的无竖线三线表回退准入条件（严禁对普通文档/双栏正文/目录全局放开）：
+    - 排除明显目录页（大量点状引导线）；
+    - 当 doc_category == 'financial_report'（且页内存在数字行），或页面同时命中财务表强锚词
+      与连续 >= 3 行多列数字时，才允许尝试单页轻量三线表回退。
+    """
+    if not raw_page_text or not raw_page_text.strip():
+        return False
+    if len(_TOC_DOT_LEADER_RE.findall(raw_page_text)) >= 3:
+        return False
+    if doc_category == "financial_report":
+        return bool(_NUMERIC_TOKEN_RE.search(raw_page_text))
+    return bool(
+        _FINANCIAL_TABLE_ANCHOR_RE.search(raw_page_text)
+        and _has_consecutive_numeric_rows(raw_page_text, min_rows=3)
+    )
+
+
+def _is_valid_borderless_table(grid: list[list[str]]) -> bool:
+    """校验无竖线三线表回退候选结果：列数 in [2, 12]、至少 2 行、非空占比 >= 0.35 且含数值。"""
+    non_empty_rows = [row for row in grid if any(cell.strip() for cell in row)]
+    if len(non_empty_rows) < 2:
+        return False
+    num_cols = max((len(row) for row in non_empty_rows), default=0)
+    if num_cols < 2 or num_cols > 12:
+        return False
+    total_cells = len(non_empty_rows) * num_cols
+    non_empty_cells = sum(1 for row in non_empty_rows for cell in row if cell.strip())
+    if total_cells <= 0 or (non_empty_cells / total_cells) < 0.35:
+        return False
+    # 防双栏纯正文被上下横线夹成伪表：表格内必须至少包含 1 个数字单元格
+    return any(
+        _NUMERIC_TOKEN_RE.search(cell)
+        for row in non_empty_rows
+        for cell in row
+        if cell.strip()
+    )
+
 
 @dataclass
 class _ExtractedTable:
@@ -349,6 +589,28 @@ def _detect_repeated_margin_lines(fitz_doc: fitz.Document) -> set[tuple[str, str
     return {item for item, cnt in margin_counts.items() if cnt >= min_pages}
 
 
+def _dedupe_horizontal_header_colspan(grid: list[list[str]]) -> list[list[str]]:
+    """
+    对表头行（前 1-2 行）执行水平连续重复单元格去重：
+    当 cell[j] == cell[j-1] 且非空时仅保留首次出现，消除 colspan 宽表父表头重复噪声
+    （如“住宿费标准”×3、“旺季浮动标准”×4）；数据行（含数字的第 2 行及以后）保持原样。
+    """
+    if not grid:
+        return grid
+    result = [list(row) for row in grid]
+    max_header_rows = min(2, len(result))
+    for r_idx in range(max_header_rows):
+        orig_row = result[r_idx]
+        if r_idx == 1 and any(re.search(r"\d", cell) for cell in orig_row):
+            break
+        deduped = list(orig_row)
+        for j in range(1, len(orig_row)):
+            if orig_row[j] and orig_row[j] == orig_row[j - 1]:
+                deduped[j] = ""
+        result[r_idx] = deduped
+    return result
+
+
 def _looks_like_continuation_data_row(row0: list[str]) -> bool:
     """
     保守判定跨页页首表格第 0 行是否为无表头数据行（而非新表头）：
@@ -433,12 +695,25 @@ def _drain_pending_ocr(
         blocks_by_page[page_idx] = page_blocks
 
 
+def compute_document_is_scanned(total_pages: int, ocr_pages: int) -> bool:
+    """
+    按 OCR 页占比判定文档级 is_scanned：
+    - 满足 ocr_pages / total_pages >= 0.30，或 (ocr_pages >= 3 且占比 >= 0.10) 时判为扫描件；
+    - 避免电子年报仅单页封面图走 OCR 即把整份文档误标为 is_scanned=True。
+    """
+    if total_pages <= 0 or ocr_pages <= 0:
+        return False
+    ratio = ocr_pages / total_pages
+    return ratio >= 0.30 or (ocr_pages >= 3 and ratio >= 0.10)
+
+
 def _parse_pdf_in_worker(
     file_path: Path,
     *,
     cfg: Settings,
     provider: OCRProvider,
     loop: asyncio.AbstractEventLoop,
+    doc_category: str | None = None,
 ) -> ParsedDocument:
     """在独立工作线程内执行全部 PyMuPDF / pdfplumber 同步解析，绝不阻塞主事件循环。"""
     _validate_pdf_file(file_path)
@@ -467,7 +742,7 @@ def _parse_pdf_in_worker(
             concurrent.futures.Future[list[OCRBlockResult]], tuple[int, int]
         ] = {}
         ocr_concurrency = max(1, int(cfg.ocr_max_concurrency))
-        doc_is_scanned = False
+        ocr_pages = 0
         # 追踪上一页最后一个块是否为表格及其表头行（用于保守跨页无表头续表继承）
         prev_page_last_table_header: list[str] | None = None
 
@@ -492,7 +767,7 @@ def _parse_pdf_in_worker(
                     ) or is_invisible_ocr_scan
 
                     if is_page_scanned:
-                        doc_is_scanned = True
+                        ocr_pages += 1
                         prev_page_last_table_header = None
                         pix = fitz_page.get_pixmap(dpi=cfg.pdf_render_dpi)
                         png_bytes = pix.tobytes("png")
@@ -512,6 +787,8 @@ def _parse_pdf_in_worker(
                         page_count=page_count,
                         repeated_margins=repeated_margins,
                         prev_page_last_table_header=prev_page_last_table_header,
+                        raw_page_text=raw_text,
+                        doc_category=doc_category,
                     )
                     blocks_by_page[page_idx] = page_blocks
                     prev_page_last_table_header = last_table_header
@@ -536,7 +813,7 @@ def _parse_pdf_in_worker(
         return ParsedDocument(
             file_type="pdf",
             page_count=page_count,
-            is_scanned=doc_is_scanned,
+            is_scanned=compute_document_is_scanned(page_count, ocr_pages),
             blocks=blocks,
         )
     finally:
@@ -548,6 +825,7 @@ async def parse_pdf(
     *,
     ocr_provider: OCRProvider | None = None,
     settings: Settings | None = None,
+    doc_category: str | None = None,
 ) -> ParsedDocument:
     """分级解析 PDF：整文档卸载至工作线程执行，逐页扫描判定、去底纹建表与续表表头继承。"""
     cfg = settings or get_settings()
@@ -559,6 +837,7 @@ async def parse_pdf(
         cfg=cfg,
         provider=provider,
         loop=loop,
+        doc_category=doc_category,
     )
 
 
@@ -570,13 +849,15 @@ def _parse_electronic_page(
     page_count: int,
     repeated_margins: set[tuple[str, str]],
     prev_page_last_table_header: list[str] | None,
+    raw_page_text: str = "",
+    doc_category: str | None = None,
 ) -> tuple[list[ParsedBlock], list[str] | None]:
-    # 1. 过滤 Word 纯填充底纹矩形后再提取表格与归一化外接框
+    # 1. 过滤 Word 纯填充底纹矩形与描边伪加粗重影字符后再提取表格与归一化外接框
     p_x0, p_y0, p_x1, p_y1 = plumber_page.bbox
     p_width = float(p_x1 - p_x0)
     p_height = float(p_y1 - p_y0)
 
-    filtered_page = plumber_page.filter(_keep_non_shading_objects)
+    filtered_page = plumber_page.filter(_make_electronic_page_object_filter())
     raw_extracted_tables: list[_ExtractedTable] = []
     try:
         found_tables = (
@@ -602,6 +883,41 @@ def _parse_electronic_page(
             if not non_empty_rows:
                 continue
             raw_extracted_tables.append(_ExtractedTable(bbox=norm_tb, grid=non_empty_rows))
+
+        # 仅当默认有框线表为空且满足严格财务/三线表门控时，尝试单页轻量无竖线三线表回退
+        if (
+            not raw_extracted_tables
+            and _should_try_borderless_table_fallback(
+                raw_page_text,
+                doc_category=doc_category,
+            )
+            and _has_horizontal_rule_lines(filtered_page)
+        ):
+            fallback_tables = (
+                filtered_page.find_tables(table_settings=_BORDERLESS_TABLE_SETTINGS) or []
+            )
+            for table in fallback_tables:
+                tb_raw = table.bbox
+                norm_tb = normalize_bbox(
+                    page_num,
+                    float(tb_raw[0]),
+                    float(tb_raw[1]),
+                    float(tb_raw[2]),
+                    float(tb_raw[3]),
+                    p_width,
+                    p_height,
+                    origin_x=float(p_x0),
+                    origin_y=float(p_y0),
+                )
+                if norm_tb is None:
+                    continue
+                grid = _resolve_pdfplumber_table_grid(table)
+                non_empty_rows = [r for r in grid if any(cell for cell in r)]
+                if not _is_valid_borderless_table(non_empty_rows):
+                    continue
+                raw_extracted_tables.append(
+                    _ExtractedTable(bbox=norm_tb, grid=non_empty_rows)
+                )
     finally:
         filtered_page.flush_cache()
 
@@ -653,9 +969,7 @@ def _parse_electronic_page(
             if _point_in_any_bbox(cx, cy, table_bboxes):
                 continue
 
-            raw_line_text = "".join(
-                str(span.get("text") or "") for span in (line.get("spans") or [])
-            ).strip()
+            raw_line_text = _extract_deduped_fitz_line_text(fitz_page, line)
             if not raw_line_text:
                 continue
 
@@ -771,6 +1085,7 @@ def _parse_electronic_page(
         ):
             effective_grid = [prev_page_last_table_header, *grid]
 
+        effective_grid = _dedupe_horizontal_header_colspan(effective_grid)
         md_table = rows_to_markdown_table(effective_grid)
         if not md_table:
             last_table_header = None

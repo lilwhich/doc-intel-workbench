@@ -125,6 +125,8 @@ class Settings(BaseSettings):
     rag_min_citation_fuzzy: float = Field(default=0.55, ge=0.0, le=1.0)
     rag_answer_prompt_file: str = "rag_answer_v1.txt"
     rag_auto_index_on_extract: bool = True
+    rag_context_expansion_max_chars: int = Field(default=2500, ge=0, le=20000)
+    pii_masking_enabled: bool = True
     router_borderline_policy: Literal["conservative_slow", "fast"] = "conservative_slow"
 
     # v1.1 公网演示防刷护栏（默认关闭，开启后启用单 IP 内存滑动窗口限流与删除保护）

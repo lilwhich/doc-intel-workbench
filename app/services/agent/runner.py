@@ -41,6 +41,11 @@ from app.services.retrieval.citation_verifier import (
     strip_unanswerable_prefix,
 )
 from app.services.retrieval.hybrid_retriever import HybridRetriever
+from app.services.retrieval.pii_masker import (
+    mask_citations_summary,
+    mask_pii,
+    mask_sql_results,
+)
 from app.services.retrieval.rag_service import (
     LAYER1_REFUSAL_MESSAGE,
     _build_citation_debug,
@@ -193,7 +198,12 @@ class _AgentRunState:
             total_tokens=self.token_usage.total_tokens + usage.total_tokens,
         )
 
-    def build_sql_debug(self) -> dict[str, Any]:
+    def build_sql_debug(
+        self, *, sql_results_override: list[SQLResultSnapshot] | None = None
+    ) -> dict[str, Any]:
+        eff_sql_results = (
+            sql_results_override if sql_results_override is not None else self.sql_results
+        )
         return {
             "mode": "agent",
             **({"router_decision": self.router_decision} if self.router_decision else {}),
@@ -201,7 +211,7 @@ class _AgentRunState:
             "fuse_triggered": self.fuse_triggered,
             "tool_calls": [t.model_dump(mode="json") for t in self.tool_calls],
             "sql_attempts": [a.model_dump(mode="json") for a in self.sql_attempts],
-            "sql_results": [r.model_dump(mode="json") for r in self.sql_results],
+            "sql_results": [r.model_dump(mode="json") for r in eff_sql_results],
             "semantic_warnings": list(self.semantic_warnings),
             "calc_results": list(self.calc_results),
         }
@@ -754,6 +764,14 @@ class AgentRunner:
                 )
 
             answer_text, route_type, summary = self._determine_route_and_verify(state=state)
+            pii_res = mask_pii(answer_text, enabled=self._settings.pii_masking_enabled)
+            answer_text = pii_res.text
+            summary = mask_citations_summary(
+                summary, enabled=self._settings.pii_masking_enabled
+            )
+            masked_sql_results = mask_sql_results(
+                state.sql_results, enabled=self._settings.pii_masking_enabled
+            )
             latency_ms = max(0, int((time.perf_counter() - state.start_ts) * 1000))
 
             await self._persist_trace(
@@ -761,8 +779,12 @@ class AgentRunner:
                 question=request.question,
                 route_type=route_type,
                 retrieval_debug=state.build_retrieval_debug(),
-                sql_debug=state.build_sql_debug(),
-                citation_debug=_build_citation_debug(summary),
+                sql_debug=state.build_sql_debug(sql_results_override=masked_sql_results),
+                citation_debug=_build_citation_debug(
+                    summary,
+                    pii_redacted_count=pii_res.redacted_count,
+                    pii_redacted_by_type=pii_res.counts_by_type,
+                ),
                 latency_ms=latency_ms,
                 token_usage=state.token_usage,
             )
@@ -779,7 +801,7 @@ class AgentRunner:
                 dropped_count=summary.dropped_count,
                 uncited_answer=summary.uncited_answer,
                 tool_calls=state.tool_calls,
-                sql_results=state.sql_results,
+                sql_results=masked_sql_results,
                 steps_used=state.steps_used,
                 fuse_triggered=state.fuse_triggered,
                 latency_ms=latency_ms,
@@ -894,6 +916,14 @@ class AgentRunner:
                 )
 
             answer_text, route_type, summary = self._determine_route_and_verify(state=state)
+            pii_res = mask_pii(answer_text, enabled=self._settings.pii_masking_enabled)
+            answer_text = pii_res.text
+            summary = mask_citations_summary(
+                summary, enabled=self._settings.pii_masking_enabled
+            )
+            masked_sql_results = mask_sql_results(
+                state.sql_results, enabled=self._settings.pii_masking_enabled
+            )
 
             yield format_sse_event("stage", {"stage": "generating"})
             ttft_ms: int | None = None
@@ -912,15 +942,19 @@ class AgentRunner:
                 question=request.question,
                 route_type=route_type,
                 retrieval_debug=state.build_retrieval_debug(),
-                sql_debug=state.build_sql_debug(),
-                citation_debug=_build_citation_debug(summary),
+                sql_debug=state.build_sql_debug(sql_results_override=masked_sql_results),
+                citation_debug=_build_citation_debug(
+                    summary,
+                    pii_redacted_count=pii_res.redacted_count,
+                    pii_redacted_by_type=pii_res.counts_by_type,
+                ),
                 latency_ms=latency_ms,
                 token_usage=state.token_usage,
             )
 
             citations_payload = summary.model_dump(mode="json")
             citations_payload["sql_results"] = [
-                r.model_dump(mode="json") for r in state.sql_results
+                r.model_dump(mode="json") for r in masked_sql_results
             ]
             yield format_sse_event("citations", citations_payload)
             yield format_sse_event(
@@ -932,7 +966,7 @@ class AgentRunner:
                     "route_type": route_type,
                     "steps_used": state.steps_used,
                     "fuse_triggered": state.fuse_triggered,
-                    "sql_results": [r.model_dump(mode="json") for r in state.sql_results],
+                    "sql_results": [r.model_dump(mode="json") for r in masked_sql_results],
                     "latency_ms": latency_ms,
                     "ttft_ms": ttft_ms,
                     "token_usage": state.token_usage.model_dump(),

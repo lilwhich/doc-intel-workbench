@@ -10,6 +10,7 @@ from rapidfuzz import fuzz
 
 from app.schemas.chat import CitationItem, CitationsSummary
 from app.schemas.parsing import BBox
+from app.services.cleaning.registry import to_simplified_finance
 from app.services.retrieval.hybrid_retriever import RetrievedEvidence
 
 # 匹配 [C1]、[C1][C2]、[C1, C2]、[C1,C2] 等标准角标格式
@@ -34,14 +35,16 @@ _CODE_TOKEN_RE = re.compile(
 _CLAUSE_REF_RE = re.compile(r"(?:条款|第)\s*(\d+(?:\.\d+)+)\s*条?")
 _LEADING_LIST_MARKER_RE = re.compile(r"^\s*(?:\d+[.、)）]|[（(]\d+[)）])\s*")
 _NUMERIC_LITERAL_RE = re.compile(
-    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)(?:\s*(亿元|万元|千元|亿|万|元))?"
+    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)"
+    r"(?:\s*(亿元|億元|百万元|百萬元|百万|百萬|万元|萬元|千元|亿|億|万|萬|元))?"
 )
 _CN_PERCENT_RE = re.compile(r"百分之([零一二两三四五六七八九十百千点]+)")
 _CN_PERMILLE_RE = re.compile(r"千分之([零一二两三四五六七八九十百千点]+)")
 _CN_NUMERIC_RE = re.compile(
     r"(?<![0-9一二两三四五六七八九十百千零第])"
     r"([零一二两三四五六七八九十百千]+(?:点[零一二三四五六七八九]+)?)"
-    r"\s*(亿元|万元|千元|亿|万|元|年(?!度|内|初|底|末|中|报|份|来)|个月|天|日|晚|小时|倍|成|折)"
+    r"\s*(亿元|億元|百万元|百萬元|万元|萬元|千元|亿|億|万|萬|元"
+    r"|年(?!度|内|初|底|末|中|报|份|来)|个月|天|日|晚|小时|倍|成|折)"
 )
 _NEG_DIR_RE = re.compile(
     r"(?:下降|减少|降低|下滑|下跌|缩减|萎缩|亏损|负增长|降幅|跌幅|净流出|负)(?:约|了|达|为|至)?\s*$"
@@ -55,14 +58,30 @@ _NON_MONETARY_SUFFIX_RE = re.compile(
     r"^(?:条|款|项|章|节|页|号|年|月|日|天|晚|小时|分钟|秒|份|个|家|人|名|次|倍|位|级|类)"
 )
 _TABLE_QIAN_CONTEXT_RE = re.compile(
-    r"(?:单位\s*[:：]\s*(?:人民币\s*)?千元|[（(]\s*(?:单位\s*[:：]\s*)?千元\s*[)）])"
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?千元"
+    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?千元\s*[)）])"
 )
 _TABLE_WAN_CONTEXT_RE = re.compile(
-    r"(?:单位\s*[:：]\s*(?:人民币\s*)?万元|[（(]\s*(?:单位\s*[:：]\s*)?万元\s*[)）])"
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?(?:万元|萬元)"
+    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?(?:万元|萬元)\s*[)）])"
+)
+_TABLE_BAIWAN_CONTEXT_RE = re.compile(
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?(?:百万元|百萬元)"
+    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?(?:百万元|百萬元)\s*[)）])"
 )
 _TABLE_YI_CONTEXT_RE = re.compile(
-    r"(?:单位\s*[:：]\s*(?:人民币\s*)?亿元|[（(]\s*(?:单位\s*[:：]\s*)?亿元\s*[)）])"
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?(?:亿元|億元)"
+    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?(?:亿元|億元)\s*[)）])"
 )
+_MD_ITALIC_WRAP_RE = re.compile(r"(?<!\d)\*([^*\n]+?)\*(?!\d)")
+
+
+def _strip_markdown_emphasis(text: str) -> str:
+    """剥离 Markdown 加粗/斜体标记（** / __ / *...*），避免破坏涨跌方向词与数值邻接识别。"""
+    if not text:
+        return text
+    cleaned = text.replace("**", "").replace("__", "")
+    return _MD_ITALIC_WRAP_RE.sub(r"\1", cleaned)
 _ATTRIBUTION_LEADIN_RE = re.compile(
     r"^(?:根据|依据|按照|参照|结合)(?:《[^》]{1,60}》|[^，,。；;：:]{1,40})"
     r"(?:的规定|的约定|的要求|显示|披露|所述|中)?[，,：:]\s*"
@@ -111,7 +130,7 @@ def strip_unanswerable_prefix(answer_text: str) -> str:
 
 
 def _normalize_text(text: str) -> str:
-    nfkc = unicodedata.normalize("NFKC", text)
+    nfkc = unicodedata.normalize("NFKC", _strip_markdown_emphasis(text))
     cleaned = _PIPE_OR_SPACE_RE.sub(" ", nfkc)
     return _MULTI_SPACE_RE.sub(" ", cleaned).strip()
 
@@ -144,15 +163,24 @@ def _normalize_source_for_numeric_check(raw_content: str) -> str:
 
 _UNIT_FACTOR: dict[str, Decimal] = {
     "亿元": Decimal("100000000"),
+    "億元": Decimal("100000000"),
     "亿": Decimal("100000000"),
+    "億": Decimal("100000000"),
+    "百万元": Decimal("1000000"),
+    "百萬元": Decimal("1000000"),
+    "百万": Decimal("1000000"),
+    "百萬": Decimal("1000000"),
     "万元": Decimal("10000"),
+    "萬元": Decimal("10000"),
     "万": Decimal("10000"),
+    "萬": Decimal("10000"),
     "千元": Decimal("1000"),
     "元": Decimal("1"),
     "%": Decimal("0.01"),
 }
 _SOURCE_NUMBER_RE = re.compile(
-    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:\.\d+)?)\s*(亿元|万元|千元|亿|万|元|%)?"
+    r"(?<![A-Za-z0-9.])([+-])?(\d+(?:\.\d+)?)\s*"
+    r"(亿元|億元|百万元|百萬元|百万|百萬|万元|萬元|千元|亿|億|万|萬|元|%)?"
 )
 
 _CN_DIGITS: dict[str, int] = {
@@ -321,6 +349,7 @@ def _source_base_values(
     )
     has_table_qian = bool(_TABLE_QIAN_CONTEXT_RE.search(unit_haystack))
     has_table_wan = bool(_TABLE_WAN_CONTEXT_RE.search(unit_haystack))
+    has_table_baiwan = bool(_TABLE_BAIWAN_CONTEXT_RE.search(unit_haystack))
     has_table_yi = bool(_TABLE_YI_CONTEXT_RE.search(unit_haystack))
     # 用等长空格掩码日期与编号，保留字符偏移以便检查上下文方向词
     masked = _ISO_DATE_RE.sub(lambda m: " " * len(m.group(0)), norm_source)
@@ -353,6 +382,8 @@ def _source_base_values(
                 values.append(signed_dec * Decimal(1000))
             if has_table_wan:
                 values.append(signed_dec * Decimal(10000))
+            if has_table_baiwan:
+                values.append(signed_dec * Decimal(1000000))
             if has_table_yi:
                 values.append(signed_dec * Decimal(100000000))
     return values
@@ -397,12 +428,47 @@ def _contains_number(
         if forbid_non_ratio_units:
             if prev_char == "第" or _NON_MONETARY_SUFFIX_RE.match(tail):
                 continue
-            if tail.startswith(("亿元", "万元", "千元", "亿", "万", "元", "%")):
+            if tail.startswith(
+                (
+                    "亿元",
+                    "億元",
+                    "百万元",
+                    "百萬元",
+                    "百万",
+                    "百萬",
+                    "万元",
+                    "萬元",
+                    "千元",
+                    "亿",
+                    "億",
+                    "万",
+                    "萬",
+                    "元",
+                    "%",
+                )
+            ):
                 continue
         if forbid_non_currency_units:
             if prev_char == "第" or _NON_MONETARY_SUFFIX_RE.match(tail):
                 continue
-            if tail.startswith(("亿元", "万元", "千元", "亿", "万", "%")):
+            if tail.startswith(
+                (
+                    "亿元",
+                    "億元",
+                    "百万元",
+                    "百萬元",
+                    "百万",
+                    "百萬",
+                    "万元",
+                    "萬元",
+                    "千元",
+                    "亿",
+                    "億",
+                    "万",
+                    "萬",
+                    "%",
+                )
+            ):
                 continue
         return True
     return False
@@ -423,18 +489,27 @@ def _number_matches_source(
     trimmed = plain.rstrip("0").rstrip(".") if "." in plain else plain
     base_forms = [f for f in dict.fromkeys([plain, trimmed]) if f]
 
-    if unit in {"亿元", "亿"}:
+    if unit in {"亿元", "億元", "亿", "億"}:
         for form in base_forms:
-            pattern = r"(?<![\d.])([+-])?" + re.escape(form) + r"亿元?"
+            pattern = r"(?<![\d.])([+-])?" + re.escape(form) + r"[亿億]元?"
             for m in re.finditer(pattern, compact_source):
                 src_sign, _ = _infer_sign_from_context(compact_source, m.start(), m.group(1))
                 if src_sign == claim_sign:
                     return True
         return False
 
-    if unit in {"万元", "万"}:
+    if unit in {"百万元", "百萬元", "百万", "百萬"}:
         for form in base_forms:
-            pattern = r"(?<![\d.])([+-])?" + re.escape(form) + r"万元?"
+            pattern = r"(?<![\d.])([+-])?" + re.escape(form) + r"百[万萬]元?"
+            for m in re.finditer(pattern, compact_source):
+                src_sign, _ = _infer_sign_from_context(compact_source, m.start(), m.group(1))
+                if src_sign == claim_sign:
+                    return True
+        return False
+
+    if unit in {"万元", "萬元", "万", "萬"}:
+        for form in base_forms:
+            pattern = r"(?<![\d.])([+-])?" + re.escape(form) + r"(?<!百)[万萬]元?"
             for m in re.finditer(pattern, compact_source):
                 src_sign, _ = _infer_sign_from_context(compact_source, m.start(), m.group(1))
                 if src_sign == claim_sign:
@@ -483,8 +558,13 @@ def _check_numeric_anchoring(
     仅当 4 位年份紧跟“年”且在 section_title / file_name 中真实存在时允许元数据回退，
     彻底取消“原文无年份时跳过 1900–2099”的漏洞逻辑。
     """
-    norm_claim = _LEADING_LIST_MARKER_RE.sub("", unicodedata.normalize("NFKC", claim_sentence))
-    norm_source = _normalize_source_for_numeric_check(combined_raw_content)
+    norm_claim = _LEADING_LIST_MARKER_RE.sub(
+        "",
+        unicodedata.normalize("NFKC", _strip_markdown_emphasis(claim_sentence)),
+    )
+    norm_source = _normalize_source_for_numeric_check(
+        _strip_markdown_emphasis(combined_raw_content)
+    )
     compact_source = re.sub(r"\s+", "", norm_source)
     compact_meta = re.sub(r"\s+", "", unicodedata.normalize("NFKC", metadata_year_text))
     source_values = _source_base_values(
@@ -724,8 +804,8 @@ def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> 
     结合 rapidfuzz partial_ratio 与实义分词覆盖率，兼顾正文原句与 Markdown 表格回答；
     当答句包含“根据《文档名》的规定，”等长导语前缀时，同时核验剥离导语后的核心陈述分。
     """
-    norm_claim = _normalize_text(claim_sentence)
-    norm_source = _normalize_text(raw_content)
+    norm_claim = to_simplified_finance(_normalize_text(claim_sentence))
+    norm_source = to_simplified_finance(_normalize_text(raw_content))
     if not norm_claim or not norm_source:
         return 0.0
 
@@ -791,6 +871,7 @@ class CitationVerifier:
             if (
                 _TABLE_QIAN_CONTEXT_RE.search(ev.content)
                 or _TABLE_WAN_CONTEXT_RE.search(ev.content)
+                or _TABLE_BAIWAN_CONTEXT_RE.search(ev.content)
                 or _TABLE_YI_CONTEXT_RE.search(ev.content)
             ):
                 page_unit_context.setdefault((ev.doc_id, int(ev.page_num)), []).append(ev.content)

@@ -23,6 +23,11 @@ from app.services.retrieval.citation_verifier import (
 )
 from app.services.retrieval.clients import ChatGenerationProvider
 from app.services.retrieval.hybrid_retriever import HybridRetriever, RetrievedEvidence
+from app.services.retrieval.pii_masker import (
+    StreamingPIIMasker,
+    mask_citations_summary,
+    mask_pii,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +107,12 @@ def _build_evidence_prompt_block(evidences: list[RetrievedEvidence]) -> str:
     return "\n\n".join(blocks)
 
 
-def _build_citation_debug(summary: CitationsSummary) -> dict[str, Any]:
+def _build_citation_debug(
+    summary: CitationsSummary,
+    *,
+    pii_redacted_count: int = 0,
+    pii_redacted_by_type: dict[str, int] | None = None,
+) -> dict[str, Any]:
     return {
         "is_refused": summary.is_refused,
         "refusal_layer": summary.refusal_layer,
@@ -112,6 +122,8 @@ def _build_citation_debug(summary: CitationsSummary) -> dict[str, Any]:
         "sentence_dropped_count": summary.sentence_dropped_count,
         "sentence_total_count": summary.sentence_verified_count + summary.sentence_dropped_count,
         "uncited_answer": summary.uncited_answer,
+        "pii_redacted_count": pii_redacted_count,
+        "pii_redacted_by_type": dict(pii_redacted_by_type or {}),
         "citations": [c.model_dump(mode="json") for c in summary.citations],
     }
 
@@ -231,12 +243,23 @@ class RAGService:
                     )
                 latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
 
+            # 严格置于 CitationVerifier 核验之后执行输出层 PII 脱敏（保留原文与核验准确率）
+            pii_res = mask_pii(answer_text, enabled=self._settings.pii_masking_enabled)
+            answer_text = pii_res.text
+            summary = mask_citations_summary(
+                summary, enabled=self._settings.pii_masking_enabled
+            )
+
             await self._persist_trace(
                 trace_id=trace_id,
                 question=request.question,
                 route_type=route_type,
                 retrieval_debug=retrieval_debug,
-                citation_debug=_build_citation_debug(summary),
+                citation_debug=_build_citation_debug(
+                    summary,
+                    pii_redacted_count=pii_res.redacted_count,
+                    pii_redacted_by_type=pii_res.counts_by_type,
+                ),
                 latency_ms=latency_ms,
                 token_usage=token_usage,
                 sql_debug=_router_sql_debug(router_decision),
@@ -355,6 +378,9 @@ class RAGService:
             chunks_text: list[str] = []
             ttft_ms: int | None = None
             prefix_filter = _UnanswerableStreamFilter()
+            pii_stream_filter = StreamingPIIMasker(
+                enabled=self._settings.pii_masking_enabled
+            )
             async for event in self._chat_client.stream_text(prompt=prompt, temperature=0.0):
                 if event.token_usage is not None:
                     token_usage = event.token_usage
@@ -362,15 +388,25 @@ class RAGService:
                     chunks_text.append(event.delta)
                     visible_delta = prefix_filter.feed(event.delta)
                     if visible_delta:
-                        if ttft_ms is None:
-                            ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
-                        yield format_sse_event("delta", {"content": visible_delta})
+                        safe_delta = pii_stream_filter.feed(visible_delta)
+                        if safe_delta:
+                            if ttft_ms is None:
+                                ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+                            yield format_sse_event("delta", {"content": safe_delta})
 
             trailing_delta = prefix_filter.finish()
             if trailing_delta:
+                safe_delta = pii_stream_filter.feed(trailing_delta)
+                if safe_delta:
+                    if ttft_ms is None:
+                        ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
+                    yield format_sse_event("delta", {"content": safe_delta})
+
+            final_pii_tail = pii_stream_filter.finish()
+            if final_pii_tail:
                 if ttft_ms is None:
                     ttft_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
-                yield format_sse_event("delta", {"content": trailing_delta})
+                yield format_sse_event("delta", {"content": final_pii_tail})
 
             raw_answer_text = "".join(chunks_text).strip()
             if ttft_ms is None:
@@ -394,6 +430,9 @@ class RAGService:
                 is_refused=is_refused,
                 refusal_layer=refusal_layer,
             )
+            summary = mask_citations_summary(
+                summary, enabled=self._settings.pii_masking_enabled
+            )
             latency_ms = max(0, int((time.perf_counter() - start_ts) * 1000))
 
             await self._persist_trace(
@@ -401,7 +440,11 @@ class RAGService:
                 question=request.question,
                 route_type=route_type,
                 retrieval_debug=retrieval_debug,
-                citation_debug=_build_citation_debug(summary),
+                citation_debug=_build_citation_debug(
+                    summary,
+                    pii_redacted_count=pii_stream_filter.redacted_count,
+                    pii_redacted_by_type=pii_stream_filter.counts_by_type,
+                ),
                 latency_ms=latency_ms,
                 token_usage=token_usage,
                 sql_debug=_router_sql_debug(router_decision),

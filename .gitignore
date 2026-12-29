@@ -23,6 +23,8 @@ data/demo_corpus/*精华版*.pdf
 data/demo_corpus_extra/
 data/demo_corpus_fresh/
 data/demo_corpus_test3/
+data/demo_corpus_test4/
+data/demo_corpus_test5/
 tmp_debug/
 
 # Testing & tooling

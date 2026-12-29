@@ -14,7 +14,10 @@ from app.services.cleaning.engine import (
     DeclarativeCleaningEngine,
     RecordCleaningResult,
 )
-from app.services.cleaning.registry import normalize_fiscal_period
+from app.services.cleaning.registry import (
+    normalize_fiscal_period,
+    to_simplified_finance,
+)
 
 TriggerTier = Literal["TIER1_RULE", "TIER2_GROUNDING", "TIER3_OCR_OR_CONSISTENCY"]
 
@@ -90,24 +93,32 @@ class RecordGateResult(BaseModel):
 
 
 def _normalize_for_grounding(text: str) -> str:
-    """轻度归一化空白（含中文字与标点邻接空格）与全半角字符，仅用于原文锚定比对。"""
-    nfkc = unicodedata.normalize("NFKC", text)
-    collapsed = re.sub(r"\s+", " ", nfkc).strip()
+    """
+    轻度归一化空白（含 \r\n/\n 跨行拆分及中文字与标点邻接空格）、全半角及金融繁简折叠，
+    仅用于原文锚定比对，解决跨行季度表头（如 2024年\\n第一季度）拆行误报。
+    """
+    nfkc = to_simplified_finance(unicodedata.normalize("NFKC", text))
+    # 先显式折叠跨行换行符，再压缩连续空白并移除紧邻中文/标点的多余空格
+    single_line = re.sub(r"[\r\n]+", " ", nfkc)
+    collapsed = re.sub(r"\s+", " ", single_line).strip()
     return _CJK_ADJACENT_SPACE_RE.sub("", collapsed)
 
 
 def _is_fiscal_period_anchored(raw_value: str, combined_source: str) -> bool:
     """
     针对 fiscal_period 字段的确定性同义期间锚定校验：
-    允许原文表头“2024年”与抽取“2024年度/2024年末/2024年12月31日”在标准化期间完全一致时放行，
-    但严禁跨期间混同（例如“2024年6月30日”仅归一化为 2024-H1，不会匹配 2024-FY）。
+    允许原文表头“2024年/2024年末/2024-FY”与抽取“2024年12月31日/2024年度”等在标准化期间
+    完全一致时放行（含 12月31日↔FY、6月30日↔H1、3月31日↔Q1、9月30日↔Q3 双向等价，
+    以及跨行拆行表头如 2024年\\n第一季度 ↔ 2024年第一季度 / 2024-Q1），
+    严禁跨期间混同（例如“2024年6月30日”仅归一化为 2024-H1，不会匹配 2024-FY）。
     """
+    norm_raw = _normalize_for_grounding(raw_value)
     try:
-        target_period = normalize_fiscal_period(raw_value)
+        target_period = normalize_fiscal_period(norm_raw)
     except ValueError:
         return False
 
-    norm_source = unicodedata.normalize("NFKC", combined_source)
+    norm_source = _normalize_for_grounding(combined_source)
     for match in _SOURCE_FISCAL_PERIOD_RE.finditer(norm_source):
         candidate = match.group(0)
         try:
@@ -119,7 +130,7 @@ def _is_fiscal_period_anchored(raw_value: str, combined_source: str) -> bool:
 
 
 def _compact_for_anchor(text: str) -> str:
-    nfkc = unicodedata.normalize("NFKC", text)
+    nfkc = to_simplified_finance(unicodedata.normalize("NFKC", text))
     return _PUNCT_AND_SPACE_RE.sub("", nfkc).lower()
 
 
@@ -246,6 +257,13 @@ def _is_raw_value_anchored(
         return True
 
     combined_source = f"{evidence_quote}\n{source_text}"
+
+    # 0. 针对会计期间字段的确定性同义期间锚定优先核验（兼容 2024年12月31日 <-> 2024-FY / 2024年末、
+    #    2024年6月30日 <-> 2024-H1、2024年3月31日 <-> 2024-Q1、2024年9月30日 <-> 2024-Q3），
+    #    避免因“12/31”未在“2024年末/2024年”字面出现而被 Step 1 误杀；跨年/跨期仍严格拒绝。
+    if field_name == "fiscal_period" and _is_fiscal_period_anchored(raw_value, combined_source):
+        return True
+
     # 1. 数字串严格边界锚定（严禁靠子串、编辑距离或组合拆分蒙混数字篡改）
     raw_nums = _extract_numeric_tokens(raw_value)
     if raw_nums:

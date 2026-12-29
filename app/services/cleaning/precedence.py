@@ -30,8 +30,9 @@ _FORMAL_STATEMENT_RE = re.compile(
     r"|母公司资产负债表|母公司利润表|母公司现金流量表"
     r"|报告分部|分部财务信息|分部信息"
 )
-_SCALE_YI_RE = re.compile(r"亿元?")
-_SCALE_WAN_RE = re.compile(r"万元?")
+_SCALE_YI_RE = re.compile(r"[亿億]元?")
+_SCALE_BAIWAN_RE = re.compile(r"百[万萬]元?")
+_SCALE_WAN_RE = re.compile(r"[万萬]元?")
 _SCALE_QIAN_RE = re.compile(r"千元?")
 
 
@@ -65,9 +66,10 @@ class FinancialSourceRank:
             0: "unanchored",
         }
         unit_map = {
-            3: "yuan_base",
-            2: "thousand_yuan",
-            1: "ten_thousand_yuan",
+            4: "yuan_base",
+            3: "thousand_yuan",
+            2: "ten_thousand_yuan",
+            1: "million_yuan",
             0: "hundred_million",
         }
         src_label = tier_map.get(self.source_tier, "unknown")
@@ -86,32 +88,37 @@ class FinancialMetricCandidate:
 def _detect_unit_precision_tier(raw_value: str | None, raw_unit: str | None) -> int:
     """
     依据原始抽取词面与单位确定数值精度层级：
-    - 3: 元/基准无缩放单位（元 / CNY / RMB / % 等）
-    - 2: 千元（1e3）
-    - 1: 万元（1e4）
+    - 4: 元/基准无缩放单位（元 / CNY / RMB / % 等）
+    - 3: 千元（1e3）
+    - 2: 万元（1e4）
+    - 1: 百万元（1e6）
     - 0: 亿元（1e8）
     """
     if raw_value and raw_amount_has_scale_unit(raw_value):
         if _SCALE_YI_RE.search(raw_value):
             return 0
-        if _SCALE_WAN_RE.search(raw_value):
+        if _SCALE_BAIWAN_RE.search(raw_value):
             return 1
-        if _SCALE_QIAN_RE.search(raw_value):
+        if _SCALE_WAN_RE.search(raw_value):
             return 2
+        if _SCALE_QIAN_RE.search(raw_value):
+            return 3
 
     detected = detect_monetary_unit_multiplier(raw_unit)
     if detected is None:
-        return 3
+        return 4
     multiplier, _ = detected
     if multiplier == Decimal("1"):
-        return 3
+        return 4
     if multiplier == Decimal("1000"):
-        return 2
+        return 3
     if multiplier == Decimal("10000"):
+        return 2
+    if multiplier == Decimal("1000000"):
         return 1
     if multiplier == Decimal("100000000"):
         return 0
-    return 3
+    return 4
 
 
 def _detect_fractional_precision_tier(cleaned_value: str | None) -> int:
