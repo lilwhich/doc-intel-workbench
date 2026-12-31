@@ -1,7 +1,7 @@
 # DocIntel Workbench — 轻量级智能文档解析、清洗复核与跨源问答工作台
 
 [![CI](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/lilwhich/doc-intel-workbench/actions/workflows/ci.yml)
-![Version 1.5.1](https://img.shields.io/badge/Version-1.5.1-1d4ed8)
+![Version 1.5.5](https://img.shields.io/badge/Version-1.5.5-1d4ed8)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
@@ -163,12 +163,13 @@ flowchart LR
 > - **真实扫描件多模态 OCR 端到端闭环**（详见 [v1.5-scanned-ocr-e2e-report.md](docs/reports/v1.5-scanned-ocr-e2e-report.md)）：`make_scanned_pdf.py --level medium --seed 42` 构造混合签章合同 + 全扫描财报在独立隔离库跑真实 Gemini 多模态 OCR（3 扫描页加权 CER **`6.68%`**、均值 `9,070 ms / 1,819 tokens`），两文档自然触发 `TIER1/2/3`（含 33 条 `TIER3_OCR_OR_CONSISTENCY`）`100%` 阻断错数漏入台账，人工复核热同步后关键字段召回从 `56.3% → 100.0%`（`42/42` `vector_synced=True`），端到端问答引用核验率 **`100.0% (9/9)`**。
 > - **V4.1 对比纯 Agent（V4，40 题同版本）**：平均 Token **`-53.8%`**（`10,422 → 4,817`）、P95 延迟 **`-40.4%`**（`27,991 ms → 16,680 ms`）、L4 零 LLM 短路 **`100.0%`**（100 题 `15/15` 全 `0` Token，Fast Path P95 **`10.8 s`**）。
 
-### 3.6 安全护栏与自动化测试门禁
+### 3.6 安全护栏、真实盲测台账与自动化测试门禁
 
-- **SQL 语法安全 + 语义防错账双重护栏**：AST 注入拦截率 **`100%`**（基础 `39/39` + `v1.4` 红队 `26/26` + 视图写攻击拦截），并新增 `005` 已核准只读视图（`v_approved_contracts` / `v_approved_financial_metrics` 含 `reporting_scope`）、确定性后置语义校验（`UNAPPROVED_ROWS_MAY_BE_INCLUDED` / `MIXED_SCOPE_AGGREGATION`）与禁止带告警 SQL 进入引用核验豁免池；
+- **双口径评测声明（可控消融集 vs 零污染真实盲测台账）**：§3.5 的 `94.3%` / `85.1%` 属于固定 61 切片基线上的**组件消融相对增益**；面向真实开放文档的泛化底线以 [validation-ledger.md](docs/reports/validation-ledger.md) 为准——截至 `v1.5.4` 已累计在独立隔离库完成 **58 份互不重叠真实公开 PDF / 3,741 页**端到端实测（含 5 轮连续“冻结源码、只测不改”零污染验证 `test3`–`test7`），连续 4 轮守住**真实错页 `0.0%`**、**库外拒答 `100%`**、**空范本零编造**与**银行账号/手机号零泄漏**，并据此在 `v1.5.5` 收口完成 `\x00` 控制字符入库清洗、表格多行数值防粘连与左列科目回收、传真/分机号脱敏、港股 IFRS 排除法视图（`010`）、多文档平坦门控解耦与全链路 `429 Retry-After` 退避加固；
+- **SQL 语法安全 + 语义防错账双重护栏**：AST 注入拦截率 **`100%`**（基础 `39/39` + `v1.4` 红队 `26/26` + 视图写攻击拦截），并落地 `005`–`010` 已核准只读视图（`v_approved_contracts` / `v_approved_financial_metrics` 排除法 `reporting_scope` 兼容 A 股 CAS 与港股 IFRS）、确定性后置语义校验（`UNAPPROVED_ROWS_MAY_BE_INCLUDED` / `MIXED_SCOPE_AGGREGATION`）与禁止带告警 SQL 进入引用核验豁免池；
 - **对抗计算表达式与上传防线拦截率**：**`100%`**（含基础 `30/30` + `v1.4` 红队 `((((10**-100)**100)**99))` 幂指数膨胀 DoS、`1e309` Infinity、`10**28` 格式化修复，及流式超限 `413` 与 `.docx`/`.xlsx` ZIP 炸弹体积/压缩比拦截）；
 - **前端安全与托管测试**：`0` 外部链接、`0` `eval`/`innerHTML` 漏洞、`5/5` 静态目录穿越拦截、真实浏览器 `1440×900` 与 `1280×800` 零控制台错误；
-- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；`pytest -q` **`470 passed, 0 failed, 0 warnings`**（原有 428 项零改动全绿 + `v1.5` 新增 42 项 SQL 语义防错账、大文档分布感知门控/路由策略与退化扫描件 OCR 闭环测试）。
+- **全量回归门禁**：`ruff check app scripts eval tests` **`0` 错误**；全库自动化回归套件共 **`555` 项**（覆盖 SQL/计算器/红队安全、清洗门控、解析防粘连与 NUL 清洗、引用核验、并发竞态与崩溃自愈、PII 脱敏、429 退避与真实 PG16+Chroma 集成测试）。
 
 ---
 
@@ -228,11 +229,13 @@ doc-intel-workbench/
 ├── eval/                    # 100 题分层评测集、30 题口语化 OOD 路由对抗集、阈值标定与 V1-V4.1 消融门禁脚本
 ├── frontend/                # 零构建纯原生 HTML/CSS/ES Module JS 工作台
 ├── scripts/                 # 演示语料幂等种子脚本、引用归因诊断脚本与退化扫描件脚本
-├── tests/                   # 428 项单元测试、v1.4 红队安全与并发竞态回归及真实 PG16+Chroma 集成测试
+├── tests/                   # 555 项单元测试、红队安全与并发竞态回归及真实 PG16+Chroma 集成测试
 ├── Dockerfile               # 多阶段非 root 精简生产镜像
 └── docker-compose.yml       # 2C2G 内存限额编排（PG16 + 单 Worker App + Nginx）
 ```
 
+- 真实素材验证台账（58 份 / 3,741 页）：[docs/reports/validation-ledger.md](docs/reports/validation-ledger.md)
+- 最近三轮零污染实测报告：[test5 (v1.5.2)](docs/reports/v1.5.2-real-corpus-test5-validation-report.md) · [test6 (v1.5.3)](docs/reports/v1.5.3-real-corpus-test6-validation-report.md) · [test7 (v1.5.4)](docs/reports/v1.5.4-real-corpus-test7-validation-report.md)
 - 全局架构红线：[docs/00-project-rules.md](docs/00-project-rules.md)
 - 真实工程排坑复盘录：[docs/bad_cases.md](docs/bad_cases.md)
 - 2C2G 云服务器部署手册：[docs/deployment-2c2g.md](docs/deployment-2c2g.md)
@@ -259,6 +262,6 @@ doc-intel-workbench/
 | **5. `tool_derived_numbers` 与 SQL 语义防错账边界** | **v1.5 已落地语义防错账第一层闭环**：新增 `v_approved_contracts` / `v_approved_financial_metrics`（含 `reporting_scope` 派生口径）只读视图、`UNAPPROVED_ROWS_MAY_BE_INCLUDED` / `MIXED_SCOPE_AGGREGATION` 确定性 AST 告警，并**禁止带告警 SQL 进入引用核验豁免池** | 在零 LLM 开销下消除未复核脏合同混入统计与合并/母公司/分部跨口径错加，同时保持 `tool_derived_numbers` 仅对干净台账与 `safe_calc` 数值豁免 | 若业务进一步扩展到多币种汇率换算或复杂自定义口径（如非标调整后 EBITDA），仍需依赖业务方提供的语义层/指标字典（Semantic Layer / Metric Registry）与人工复核 `sql_results` |
 
 > 补充说明：
-> - **大文档同主体 Rerank 漂移（v1.5 在线门控已接入）**：针对 943 切片压测暴露的同主体库外题 Top-1 上漂至 `0.570–0.672` 现象，`v1.5` 已在 [hybrid_retriever.py](app/services/retrieval/hybrid_retriever.py) 落地大文档分布感知 Layer 1 门控（`bm25_chunks > 200` 且 `top1 ∈ [0.55, 0.72)` 时检验 `margin = top1 - median(top2..top5) < 0.08` 即短路拒答并记录 `FLAT_SCORE_DISTRIBUTION_LARGE_CORPUS`）；部署极端大型单主体库时仍可按需上调 `RAG_MIN_RERANK_SCORE`。
+> - **大文档同主体 Rerank 漂移（v1.5.5 已解除多文档误杀耦合）**：针对 943 切片压测暴露的同主体库外题 Top-1 上漂至 `0.570–0.672` 现象，[hybrid_retriever.py](app/services/retrieval/hybrid_retriever.py) 对单文档大语料启用分布感知 Layer 1 门控（`bm25_chunks > 200`、Top-5 集中于单文档且 `margin < 0.08` 时短路拒答并记录 `FLAT_SCORE_DISTRIBUTION_LARGE_CORPUS`），而对跨多文档（`≥2` 份）或多指标自适应召回候选自动跳过该门控、交由 Layer 2 严格核证，避免误杀跨公司对比查询。
 > - **零 LLM 规则路由上限（v1.5 盲测已量化）**：36 题只读盲测集实测显示，`router_borderline_policy="conservative_slow"` 已将零 LLM 规则路由的盲测准确率从 `72.2%` 提升至 `80.6%`（Slow Recall `50.0% → 66.7%`，灰区升级零误杀），但纯正则对一字之差口语隐喻仍有 6 例漏判上限，且偶发将少量灰区陷阱题（如 `L5-13`）推入慢路径；生产级若需 `> 90%` 未见口语召回，需将灰区或全量路由升级为轻量语义分类器。
 > - **中度退化扫描件 OCR 边界（v1.5 真实 OCR 实测暴露）**：真实 Gemini 多模态 OCR 在密集多列财报中度退化页上会出现 LaTeX `\$...\$` 包裹、全角逗号与末位数字漂移（均被三层门控 `100%` 拦入复核队列避免错账），后续可在 OCR Prompt 与清洗层进一步降低人工复核工作量。

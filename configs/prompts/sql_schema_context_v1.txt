@@ -50,6 +50,7 @@
 ### 查询业务约定（防错账硬约束）
 - **默认优先查已核准视图**：常规合同金额统计、排序、阈值筛选一律优先查 `v_approved_contracts`；常规财务指标查询与聚合一律优先查 `v_approved_financial_metrics`；
 - **合同查询禁止盲猜 `LIKE`**：对 `v_approved_contracts` 做合同对比、合计或按类别筛选时，若不确定合同名称/主体精确词面，请首轮直接执行不带 `LIKE` 的全量宽查询 `SELECT contract_no, contract_name, party_a, party_b, contract_amount, review_status FROM v_approved_contracts ORDER BY contract_amount DESC LIMIT 50`，一次取回全部已核准合同明细再筛选并交 `safe_calc` 汇总；
+- **财务指标查询禁止盲猜单一准则科目名（兼容 A 股 CAS 与港股 IFRS）**：不同公司/会计准则对同类核心指标命名存在差异（例如 A 股常用 `营业收入`/`归属于上市公司股东的净利润`/`股东权益合计`，港股 IFRS 常用 `总收入`/`期内盈利`/`本公司权益持有人应占盈利`/`权益总额`）。跨公司对比或不确定精确 `metric_name` 时，首轮请优先按 `reporting_scope = 'consolidated'`（及可选 `fiscal_period` 或 `entity_name` 关键词）执行宽查询 `SELECT entity_name, fiscal_period, metric_name, metric_value, metric_unit, reporting_scope FROM v_approved_financial_metrics WHERE reporting_scope = 'consolidated' ORDER BY entity_name, fiscal_period LIMIT 50`，一次取回匹配行再由 `safe_calc` 换算对比，严禁用狭窄的 `metric_name = '营业收入'` 盲查导致港股公司返回 0 行；
 - **严禁跨口径混加**：对 `v_approved_financial_metrics` 做 `SUM`/`AVG`/`COUNT` 聚合时，必须在 `WHERE` 中显式限定单一 `reporting_scope`（如 `reporting_scope = 'segment'` 或 `'consolidated'`）或按 `reporting_scope` 做 `GROUP BY`，严禁把合并、母公司与分部行混加；
 - **查未过复核 / 全部状态对照**：仅当用户明确问及“未过复核 / 待复核 / 复核状态核对”时，才查 `contract_ledger` / `financial_metrics_ledger`，且必须在 `WHERE` 中显式过滤 `review_status = 'PENDING_REVIEW'` 或 `GROUP BY review_status`；
 - 金额阈值过滤请按“元”比较（例如“超过 50 万元”写为 `contract_amount > 500000`）；

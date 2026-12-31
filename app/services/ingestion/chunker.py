@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from app.config import Settings, get_settings
 from app.schemas.parsing import BBox, ChunkDraft, ParsedBlock, ParsedDocument
+from app.services.ingestion.pdf_parser import sanitize_control_chars
 
 # 常见中文章节与数字编号标题模式
 _HEADING_PATTERNS: list[tuple[int, re.Pattern[str]]] = [
@@ -352,7 +353,7 @@ def chunk_document(
             )
 
     for block in parsed_doc.blocks:
-        raw_text = block.content.strip()
+        raw_text = sanitize_control_chars(block.content).strip()
         if not raw_text:
             continue
 
@@ -360,7 +361,7 @@ def chunk_document(
         if block.section_hint:
             flush_text_buffer(current_section)
             heading_stack.clear()
-            heading_stack[1] = block.section_hint.strip()
+            heading_stack[1] = sanitize_control_chars(block.section_hint).strip()
             current_section = heading_stack[1]
 
         heading_level = detect_heading_level(block)

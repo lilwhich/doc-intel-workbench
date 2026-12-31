@@ -473,6 +473,7 @@ class ExtractionPipeline:
                     cleaning_result=cleaning_res,
                     anchored_fields=anchored_list,
                     all_chunks=chunks,
+                    doc_file_name=file_name,
                 )
 
                 anchored_by_field = {}
@@ -594,6 +595,7 @@ class ExtractionPipeline:
                             anchored_fields=bundle.fields,
                             all_chunks=chunks,
                             doc_fiscal_period=doc_fiscal_period,
+                            doc_file_name=file_name,
                         )
                         anchored_by_field = {}
                         for item in bundle.fields:

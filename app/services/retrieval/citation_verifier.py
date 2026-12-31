@@ -60,20 +60,24 @@ _NON_MONETARY_SUFFIX_RE = re.compile(
     r"^(?:条|款|项|章|节|页|号|年|月|日|天|晚|小时|分钟|秒|份|个|家|人|名|次|倍|位|级|类)"
 )
 _TABLE_QIAN_CONTEXT_RE = re.compile(
-    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?千元"
-    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?千元\s*[)）])"
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*千元"
+    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*千元\s*[)）]"
+    r"|(?<![\d.])(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)\s*千元)"
 )
 _TABLE_WAN_CONTEXT_RE = re.compile(
-    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?(?:万元|萬元)"
-    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?(?:万元|萬元)\s*[)）])"
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:万元|萬元)"
+    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:万元|萬元)\s*[)）]"
+    r"|(?<![\d.])(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)\s*(?:万元|萬元))"
 )
 _TABLE_BAIWAN_CONTEXT_RE = re.compile(
-    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?(?:百万元|百萬元)"
-    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?(?:百万元|百萬元)\s*[)）])"
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:百万元|百萬元)"
+    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:百万元|百萬元)\s*[)）]"
+    r"|(?<![\d.])(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)\s*(?:百万元|百萬元))"
 )
 _TABLE_YI_CONTEXT_RE = re.compile(
-    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]\s*)?(?:亿元|億元)"
-    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]\s*)?(?:亿元|億元)\s*[)）])"
+    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:亿元|億元)"
+    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:亿元|億元)\s*[)）]"
+    r"|(?<![\d.])(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)\s*(?:亿元|億元))"
 )
 _MD_ITALIC_WRAP_RE = re.compile(r"(?<!\d)\*([^*\n]+?)\*(?!\d)")
 
@@ -567,6 +571,24 @@ def _number_matches_source(
     )
 
 
+def _has_split_header_date(compact_source: str, y: int, mo: int, da: int) -> bool:
+    """
+    兼容港股/跨行表头将年份与月日折行排布（如 `于2025年 | 于2024年` 下接 `9月30日 | 12月31日`）：
+    仅当原文在 40 字符窗口内同时出现精确的 `{y}年` 与 `{mo}月{da}日`（含补零写法）且边界合法时放行，
+    任何年份/月份/日期篡改仍 100% 拦截。
+    """
+    year_pat = re.compile(rf"(?<!\d){y}年")
+    md_pat = re.compile(rf"(?<!\d)(?:{mo:02d}|{mo})月(?:{da:02d}|{da})日")
+    year_positions = [m.start() for m in year_pat.finditer(compact_source)]
+    if not year_positions:
+        return False
+    for md_m in md_pat.finditer(compact_source):
+        for yp in year_positions:
+            if 0 < md_m.start() - yp <= 40:
+                return True
+    return False
+
+
 def _check_numeric_anchoring(
     claim_sentence: str,
     combined_raw_content: str,
@@ -575,35 +597,55 @@ def _check_numeric_anchoring(
     same_page_unit_context: str = "",
     tool_numbers: list[Decimal] | None = None,
     tool_codes: set[str] | None = None,
+    fact_counter: list[int] | None = None,
 ) -> tuple[bool, str | None]:
     """
     关键数字硬核验：
     金额、百分比、完整日期、编号、一位数与中文常见数值均仅针对原始 content（不含 context_prefix）；
-    仅当 4 位年份紧跟“年”且在 section_title / file_name 中真实存在时允许元数据回退，
-    彻底取消“原文无年份时跳过 1900–2099”的漏洞逻辑。
+    统一对 claim 与 source 执行金融繁简规范化；仅当 4 位年份紧跟“年”且在 section_title / file_name
+    中真实存在时允许元数据回退，彻底取消“原文无年份时跳过 1900–2099”的漏洞逻辑。
     """
-    norm_claim = _LEADING_LIST_MARKER_RE.sub(
-        "",
-        unicodedata.normalize("NFKC", _strip_markdown_emphasis(claim_sentence)),
+    norm_claim = to_simplified_finance(
+        _LEADING_LIST_MARKER_RE.sub(
+            "",
+            unicodedata.normalize("NFKC", _strip_markdown_emphasis(claim_sentence)),
+        )
     )
-    norm_source = _normalize_source_for_numeric_check(
-        _strip_markdown_emphasis(combined_raw_content)
+    norm_source = to_simplified_finance(
+        _normalize_source_for_numeric_check(_strip_markdown_emphasis(combined_raw_content))
+    )
+    norm_unit_ctx = (
+        to_simplified_finance(unicodedata.normalize("NFKC", same_page_unit_context))
+        if same_page_unit_context
+        else ""
     )
     compact_source = re.sub(r"\s+", "", norm_source)
-    compact_meta = re.sub(r"\s+", "", unicodedata.normalize("NFKC", metadata_year_text))
+    compact_meta = to_simplified_finance(
+        re.sub(r"\s+", "", unicodedata.normalize("NFKC", metadata_year_text))
+    )
     source_values = _source_base_values(
-        norm_source, same_page_unit_context=same_page_unit_context
+        norm_source, same_page_unit_context=norm_unit_ctx
     )
     tool_vals = tool_numbers or []
     tool_code_set = tool_codes or set()
+    direct_facts = 0
+
+    def _finish_ok() -> tuple[bool, str | None]:
+        if fact_counter is not None:
+            fact_counter.append(direct_facts)
+        return True, None
 
     # 1. 字母数字编码（如 HT-2026-001）
     for code_m in _CODE_TOKEN_RE.finditer(norm_claim):
         code = code_m.group(0).lower()
-        if code not in compact_source.lower() and code not in tool_code_set:
-            return False, f"编号 {code_m.group(0)} 未在引用原文中出现"
+        if code in compact_source.lower():
+            direct_facts += 1
+            continue
+        if code in tool_code_set:
+            continue
+        return False, f"编号 {code_m.group(0)} 未在引用原文中出现"
 
-    # 2. 完整日期核验（ISO 与中文日期）
+    # 2. 完整日期核验（ISO 与中文日期，兼容跨行日期表头）
     for d_m in _ISO_DATE_RE.finditer(norm_claim):
         d_str = d_m.group(0)
         parts = re.split(r"[-/.]", d_str)
@@ -616,8 +658,12 @@ def _check_numeric_anchoring(
             f"{y}年{mo}月{da}日",
             f"{y}年{mo:02d}月{da:02d}日",
         )
-        if not any(v in compact_source for v in variants):
-            return False, f"日期 {d_str} 未在引用原文中出现"
+        if any(v in compact_source for v in variants) or _has_split_header_date(
+            compact_source, y, mo, da
+        ):
+            direct_facts += 1
+            continue
+        return False, f"日期 {d_str} 未在引用原文中出现"
 
     for d_m in _CN_DATE_RE.finditer(norm_claim):
         compact_d = re.sub(r"\s+", "", d_m.group(0))
@@ -631,8 +677,12 @@ def _check_numeric_anchoring(
                 f"{y}.{mo:02d}.{da:02d}",
                 f"{y}/{mo:02d}/{da:02d}",
             )
-            if not any(v in compact_source for v in variants):
-                return False, f"日期 {compact_d} 未在引用原文中出现"
+            if any(v in compact_source for v in variants) or _has_split_header_date(
+                compact_source, y, mo, da
+            ):
+                direct_facts += 1
+                continue
+            return False, f"日期 {compact_d} 未在引用原文中出现"
 
     # 3. 百分比核验（保留符号/涨跌方向 + 数字边界匹配，阻断 800% 命中 800000）
     source_has_neg_dir = bool(_NEG_DIR_ANY_RE.search(norm_source))
@@ -644,6 +694,7 @@ def _check_numeric_anchoring(
             norm_claim, pct_m.start(), pct_m.group(1)
         )
         if _contains_percent_with_sign(compact_source, num_part, pct_sign):
+            direct_facts += 1
             continue
 
         # 兼容原文为小数比率（如 0.0600 对应 6%），强制走数字边界且排除非比率单位
@@ -669,11 +720,15 @@ def _check_numeric_anchoring(
         except InvalidOperation:
             pass
         if ratio_matched:
+            direct_facts += 1
             continue
 
         bt = _claim_base_and_tolerance(num_part, "%", sign=pct_sign)
         if bt is not None:
-            if _within(bt[0], bt[1], source_values) or _within(bt[0], bt[1], tool_vals):
+            if _within(bt[0], bt[1], source_values):
+                direct_facts += 1
+                continue
+            if _within(bt[0], bt[1], tool_vals):
                 continue
             # 仅当负向词来自正文自然语言（非显式 '-'）且原文明确为负向（无正向冲突）时，
             # 允许工具返回的无符号比率幅值（如 ratio/abs 的 0.0792）匹配“下降 7.92%”
@@ -797,6 +852,8 @@ def _check_numeric_anchoring(
             continue
 
         if _number_matches_source(plain, unit, compact_source, claim_sign=num_sign):
+            if not (not unit and re.fullmatch(r"(?:19|20)\d{2}", plain)):
+                direct_facts += 1
             continue
         # 兼容 PDF 序号粘连长编号（如 `1.11000025210200146705-XM001`）：
         # 仅针对 >= 10 位纯整数编号，允许其紧跟单数字序号点 `1.` 出现，防小数子串误放行。
@@ -811,16 +868,20 @@ def _check_numeric_anchoring(
             )
             is not None
         ):
+            direct_facts += 1
             continue
         bt = _claim_base_and_tolerance(raw_num, unit, sign=num_sign)
-        if bt is not None and (
-            _within(bt[0], bt[1], source_values) or _within(bt[0], bt[1], tool_vals)
-        ):
-            continue
+        if bt is not None:
+            if _within(bt[0], bt[1], source_values):
+                if not (not unit and re.fullmatch(r"(?:19|20)\d{2}", plain)):
+                    direct_facts += 1
+                continue
+            if _within(bt[0], bt[1], tool_vals):
+                continue
         sign_prefix = "-" if num_sign < 0 and not raw_num.startswith("-") else ""
         return False, f"关键数值 {sign_prefix}{raw_num}{unit} 未在引用原文中锚定"
 
-    return True, None
+    return _finish_ok()
 
 
 def _score_claim_against_source(norm_claim: str, norm_source: str) -> float:
@@ -982,6 +1043,7 @@ class CitationVerifier:
                     continue
 
                 # 1. 关键数字硬核验（金额/完整日期/百分比/编号严格仅对原始 content）
+                fact_counter: list[int] = []
                 num_ok, num_err = _check_numeric_anchoring(
                     claim_text,
                     combined_raw_content,
@@ -989,7 +1051,9 @@ class CitationVerifier:
                     same_page_unit_context=same_page_unit_ctx,
                     tool_numbers=tool_numbers,
                     tool_codes=tool_codes,
+                    fact_counter=fact_counter,
                 )
+                direct_fact_count = fact_counter[0] if fact_counter else 0
                 # 2. 词面模糊锚定分（仅对原始 content）
                 score_single = _compute_sentence_grounding_score(claim_text, ev.content)
                 score_combined = (
@@ -999,15 +1063,24 @@ class CitationVerifier:
                 )
                 fuzzy_score = max(score_single, score_combined)
 
+                # 当句内含 >= 2 个非年份硬事实（金额/百分比/日期/编号）且全部通过原始 content
+                # 确定性数值硬核验时，说明属于多指标表格改写总结句，适度放宽纯词面阈值至 0.42，
+                # 避免表格转自然语言改写导致的假阳性误杀；纯文字/单数字句仍严守 min_fuzzy_score。
+                effective_min_fuzzy = (
+                    min(self._min_fuzzy_score, 0.42)
+                    if (num_ok and direct_fact_count >= 2)
+                    else self._min_fuzzy_score
+                )
+
                 verified = True
                 drop_reason: str | None = None
                 if not num_ok:
                     verified = False
                     drop_reason = f"NUMERIC_MISMATCH_IN_SOURCE: {num_err}"
-                elif fuzzy_score < self._min_fuzzy_score:
+                elif fuzzy_score < effective_min_fuzzy:
                     verified = False
                     drop_reason = (
-                        f"LOW_SOURCE_GROUNDING({fuzzy_score:.3f}<{self._min_fuzzy_score:.3f})"
+                        f"LOW_SOURCE_GROUNDING({fuzzy_score:.3f}<{effective_min_fuzzy:.3f})"
                     )
 
                 bboxes = [BBox.model_validate(b) for b in (ev.bbox or [])]

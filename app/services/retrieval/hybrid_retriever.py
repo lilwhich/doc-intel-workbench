@@ -715,7 +715,9 @@ class HybridRetriever:
 
         flat_gate_evaluated = False
         flat_gate_triggered = False
+        flat_gate_skip_reason: str | None = None
         refusal_reason: str | None = None
+        distinct_top_docs = len({ev.doc_id for ev in evidences[:5]})
 
         if enable_layer1_refusal:
             min_sc = self._settings.rag_min_rerank_score
@@ -727,20 +729,26 @@ class HybridRetriever:
                 refusal_reason = f"TOP_RERANK_BELOW_THRESHOLD({top_rerank:.4f}<{min_sc:.4f})"
             else:
                 layer1_refused = False
-                # v1.5 大文档分布感知 Layer 1 门控：
-                # 当 bm25_chunks > 200 且 top1 落入灰区 [min_rerank_score, 0.72) 时，
-                # 检查 margin = top1 - median(top2..top5) < 0.08，命中平坦分布直接短路拒答。
+                # v1.5 大文档分布感知 Layer 1 门控（v1.5.5 解除多文档/多指标误杀耦合）：
+                # 该门控专为“单份大年报同主体库外题（全部 Top-5 均来自同一文档且分数平坦）”设计；
+                # 若 Top-5 命中跨越 >=2 份不同文档或已触发多指标/双口径自适应召回，则平坦分布反映
+                # 跨文档/多子项并列命中，放行交由 Layer 2 LLM 严格核证而非 Layer 1 盲目短路。
                 if (
                     enable_rerank
                     and bm25_chunks > self._settings.rag_flat_gate_corpus_threshold
                     and min_sc <= top_rerank < self._settings.rag_flat_gate_upper_score
                     and rerank_margin is not None
                 ):
-                    flat_gate_evaluated = True
-                    if rerank_margin < self._settings.rag_flat_gate_min_margin:
-                        flat_gate_triggered = True
-                        layer1_refused = True
-                        refusal_reason = "FLAT_SCORE_DISTRIBUTION_LARGE_CORPUS"
+                    if distinct_top_docs >= 2:
+                        flat_gate_skip_reason = f"MULTI_DOC_CANDIDATES({distinct_top_docs})"
+                    elif adaptive_triggered:
+                        flat_gate_skip_reason = "ADAPTIVE_MULTI_QUERY"
+                    else:
+                        flat_gate_evaluated = True
+                        if rerank_margin < self._settings.rag_flat_gate_min_margin:
+                            flat_gate_triggered = True
+                            layer1_refused = True
+                            refusal_reason = "FLAT_SCORE_DISTRIBUTION_LARGE_CORPUS"
         else:
             layer1_refused = not evidences
             if layer1_refused:
@@ -780,6 +788,8 @@ class HybridRetriever:
             "flat_gate_min_margin": self._settings.rag_flat_gate_min_margin,
             "flat_gate_evaluated": flat_gate_evaluated,
             "flat_gate_triggered": flat_gate_triggered,
+            "flat_gate_skip_reason": flat_gate_skip_reason,
+            "distinct_top_docs": distinct_top_docs,
             "layer1_refused": layer1_refused,
             "refusal_reason": refusal_reason,
             "candidates": [

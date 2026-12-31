@@ -24,8 +24,10 @@ _ID_CARD_ANCHOR_RE = re.compile(
     r"(?:身份证|身份證|证件号|證件號|公民身份号码|公民身份號碼)"
 )
 _PHONE_ANCHOR_RE = re.compile(
-    r"(?:手机|手機|电话|電話|联系方式|聯繫方式|联系电话|聯繫電話|联系人|聯繫人"
-    r"|(?<![A-Za-z])(?:Tel|Phone|Mobile)(?![A-Za-z]))",
+    r"(?:手机|手機|电话|電話|座机|座機|固话|固話|办公电话|辦公電話"
+    r"|联系方式|聯繫方式|联系电话|聯繫電話|联系人|聯繫人"
+    r"|传真|傳真"
+    r"|(?<![A-Za-z])(?:Tel|Phone|Mobile|Fax)(?![A-Za-z]))",
     re.IGNORECASE,
 )
 _BANK_ANCHOR_RE = re.compile(
@@ -37,7 +39,7 @@ _BANK_ANCHOR_RE = re.compile(
 _EXCLUSION_LABEL_RE = re.compile(
     r"(?:统一社会信用代码|統一社會信用代碼|社会信用代码|信用代码|信用代碼"
     r"|纳税人识别号|納稅人識別號|税号|稅號"
-    r"|合同编号|合同編號|项目编号|項目編號|采购编号|採購編號|招标编号|招標編號"
+    r"|合同编号|合同編號|项目编号|項目編號|采购编号|採購編號|招标编号|招標編號|预算编号|預算編號"
     r"|金额|金額|总价|總價|预算|預算|营业收入|營業收入|净利润|淨利潤|总资产|總資產"
     r"|人民币|人民幣|(?<![A-Za-z])(?:CNY|RMB)(?![A-Za-z]))",
     re.IGNORECASE,
@@ -60,14 +62,21 @@ _PHONE_CANDIDATE_RE = re.compile(
     r"(?<![A-Za-z0-9.,])1[3-9]\d(?:[ -]?\d){8}(?![A-Za-z0-9]|\.\d|,\d)"
 )
 _LANDLINE_CANDIDATE_RE = re.compile(
-    r"(?<![A-Za-z0-9.,])(?:[(（]0\d{2,3}[)）]\s?|0\d{2,3}[- ])\d{7,8}(?![A-Za-z0-9]|\.\d|,\d)"
+    r"(?<![A-Za-z0-9.,])"
+    r"(?:[(（](?:010|02\d|0[3-9]\d{2})[)）][-－ ]?|(?:010|02\d|0[3-9]\d{2})[-－ ]?)"
+    r"\d{7,8}"
+    r"(?:[-－]\d{1,6}(?![-－]\d)| (?!0\d{2,3}[-－])\d{1,6}(?![-－]\d))?"
+    r"(?![A-Za-z0-9]|\.\d|,\d)"
+)
+_LANDLINE_PARTS_RE = re.compile(
+    r"^([(（]?(?:010|02\d|0[3-9]\d{2})[)）]?[-－ ]?)(\d{7,8})((?:[-－ ]\d{1,6})?)$"
 )
 _BANK_CANDIDATE_RE = re.compile(
     r"(?<![A-Za-z0-9.,])\d(?:[ -]?\d){11,21}(?![A-Za-z0-9]|\.\d|,\d)"
 )
 
 # 流式尾部可能尚未收口的数字序列（含小数点/逗号防拆包误伤金额、含空格/连字符防拆包漏脱敏）
-_TRAILING_DIGIT_RUN_RE = re.compile(r"\d[\d \-.,]*$")
+_TRAILING_DIGIT_RUN_RE = re.compile(r"\d[\d \-－.,]*$")
 
 
 @dataclass(slots=True)
@@ -164,7 +173,7 @@ def _mask_with_offset(
             continue
         accepted.append((s, e, "phone", f"*******{digits[-4:]}"))
 
-    # 2b. 中国固定电话/座机号（区号 + 7~8 位号码，保留区号与后 4 位）
+    # 2b. 中国固定电话/座机号与传真号（区号 + 7~8 位号码 + 可选分机号，保留区号、后 4 位与分机号）
     for m in _LANDLINE_CANDIDATE_RE.finditer(full_text):
         s, e = m.start(), m.end()
         if s < mask_from_offset or _overlaps_existing(s, e):
@@ -174,11 +183,15 @@ def _mask_with_offset(
         if _is_excluded_non_pii_span(full_text, s, e, _PHONE_ANCHOR_RE):
             continue
         raw = m.group(0)
-        m_parts = re.match(r"^([(（]?0\d{2,3}[)）]?[- ]?)(\d{7,8})$", raw)
+        m_parts = _LANDLINE_PARTS_RE.match(raw)
         if not m_parts:
             continue
-        prefix_area, local_num = m_parts.group(1), m_parts.group(2)
-        accepted.append((s, e, "phone", f"{prefix_area}****{local_num[-4:]}"))
+        prefix_area, local_num, ext_part = (
+            m_parts.group(1),
+            m_parts.group(2),
+            m_parts.group(3),
+        )
+        accepted.append((s, e, "phone", f"{prefix_area}****{local_num[-4:]}{ext_part}"))
 
     # 3. 12-22 位银行账号（支持单个空格或连字符分隔）
     for m in _BANK_CANDIDATE_RE.finditer(full_text):

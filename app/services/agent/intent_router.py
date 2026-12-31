@@ -31,7 +31,7 @@ BorderlinePolicy = Literal["fast", "conservative_slow"]
 _STRONG_PATTERNS: dict[str, re.Pattern[str]] = {
     "calc_explicit": re.compile(
         r"计算器|算一下|算出|折算|换算|同比|环比|差额|增幅|降幅|增长率|增长额|增长了多少"
-        r"|变动额|变动率|毛利|资产负债率|杠杆率|高出|多出|相差|多少倍|几倍|倍数"
+        r"|变动额|变动率|毛利率|资产负债率|杠杆率|高出|多出|相差|多少倍|几倍|倍数"
     ),
     "multi_entity_compare": re.compile(
         r"(?:对比|比较|横向对比|横向比较)[^。？?]{0,60}"

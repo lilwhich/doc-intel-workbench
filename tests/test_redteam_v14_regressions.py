@@ -1140,9 +1140,9 @@ def test_v14_prompts_free_of_exam_hardcoding_and_dead_config_removed() -> None:
     # 死配置 router_llm_confirm_borderline 已彻底移除
     assert not hasattr(Settings(_env_file=None), "router_llm_confirm_borderline")
 
-    # 版本号统一为 1.5.1
+    # 版本号统一为 1.5.5
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "1.5.1"' in pyproject
+    assert 'version = "1.5.5"' in pyproject
 
 
 def test_v14_citation_failure_analyzer_never_labels_pure_rag_as_tool_derived() -> None:
@@ -1200,7 +1200,7 @@ async def test_v14_main_app_builds_services_once_sets_version_and_logs_500(
         enable_extraction=False,
         enable_indexing=False,
     )
-    assert app.version == "1.5.1"
+    assert app.version == "1.5.5"
     mgr_before_lifespan = app.state.index_manager
 
     # 注入一个测试路由触发未捕获异常，验证 500 处理器写入 logger.exception 堆栈

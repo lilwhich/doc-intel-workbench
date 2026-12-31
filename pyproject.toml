@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "doc-intel-workbench"
-version = "1.5.1"
+version = "1.5.5"
 description = "企业合同、制度与财务报表的文档解析、清洗复核与智能问答工作台"
 requires-python = ">=3.11"
 dependencies = [

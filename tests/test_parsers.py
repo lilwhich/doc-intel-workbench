@@ -481,3 +481,77 @@ async def test_multipage_header_footer_filtered_and_short_doc_untouched(tmp_path
     assert all_text_short.count("Short Contract Top Title") == 2
     assert "Short contract clause 1" in all_text_short
     assert "Short contract clause 2" in all_text_short
+
+
+def test_cell_line_joining_separates_stacked_numbers_and_strips_control_chars() -> None:
+    """多行独立完整数值严禁粘连，同时保留窄列折断单数值拼接与 NUL 控制字符清理。"""
+    from app.services.ingestion.pdf_parser import _split_aligned_stacked_rows
+
+    # 1. 多行堆叠的独立格式化数值必须以空格分隔，严禁粘连为 192,86995,860...
+    stacked = "192,869\n95,860\n36,242\n58,174\n2,593"
+    assert sanitize_md_cell(stacked) == "192,869 95,860 36,242 58,174 2,593"
+    assert sanitize_md_cell("12.34%\n56.78%") == "12.34% 56.78%"
+    assert sanitize_md_cell("1,234.56\n7,890.12") == "1,234.56 7,890.12"
+    # 2. 窄列折行单数值仍无缝拼接
+    assert sanitize_md_cell("2,464\n,511,\n024.6\n9") == "2,464,511,024.69"
+    assert sanitize_md_cell("1,56\n7,19\n5,66\n4.71") == "1,567,195,664.71"
+    # 3. Office 单元格同步剥离 \x00 等非法控制字符
+    assert sanitize_md_cell("项目\x00预算\x07：100\x1f万元") == "项目预算：100万元"
+    # 4. PyMuPDF 对齐堆叠多行展开为独立行
+    raw_grid = [
+        ["科目", "2025年第三季", "2024年第三季"],
+        ["收入\n毛利\n期内盈利", "192,869\n108,798\n64,943", "167,193\n88,828\n53,983"],
+    ]
+    expanded = _split_aligned_stacked_rows(raw_grid)
+    assert expanded == [
+        ["科目", "2025年第三季", "2024年第三季"],
+        ["收入", "192,869", "167,193"],
+        ["毛利", "108,798", "88,828"],
+        ["期内盈利", "64,943", "53,983"],
+    ]
+
+
+def test_borderless_table_recovers_dropped_left_label_column() -> None:
+    """当 PyMuPDF 无竖线表格仅捕获右侧数值列时，按行 y 坐标自动回收左侧科目列并扩展 bbox。"""
+    from types import SimpleNamespace
+
+    from app.services.ingestion.pdf_parser import _recover_dropped_left_label_column
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    # 左侧科目列（x0=50..160）与右侧数值列（x0=240..500）
+    page.insert_text((50, 120), "Revenue", fontsize=10)
+    page.insert_text((250, 120), "192,869", fontsize=10)
+    page.insert_text((380, 120), "167,193", fontsize=10)
+    page.insert_text((50, 150), "Gross Profit", fontsize=10)
+    page.insert_text((250, 150), "108,798", fontsize=10)
+    page.insert_text((380, 150), "88,828", fontsize=10)
+
+    fake_table = SimpleNamespace(
+        rows=[
+            SimpleNamespace(bbox=(240.0, 95.0, 500.0, 108.0)),
+            SimpleNamespace(bbox=(240.0, 110.0, 500.0, 126.0)),
+            SimpleNamespace(bbox=(240.0, 140.0, 500.0, 156.0)),
+        ]
+    )
+    raw_grid = [
+        ["2025 Q3", "2024 Q3"],
+        ["192,869", "167,193"],
+        ["108,798", "88,828"],
+    ]
+    recovered, eff_tb = _recover_dropped_left_label_column(
+        page,
+        fake_table,
+        raw_grid,
+        (240.0, 95.0, 500.0, 156.0),
+        f_width=595.0,
+        origin_x=0.0,
+    )
+    doc.close()
+
+    assert len(recovered[1]) == 3
+    assert recovered[1][0] == "Revenue"
+    assert recovered[1][1] == "192,869"
+    assert recovered[2][0] == "Gross Profit"
+    assert recovered[2][1] == "108,798"
+    assert eff_tb[0] < 100.0

@@ -313,3 +313,74 @@ def test_isolated_report_year_anchors_metadata_while_dates_amounts_stay_strict()
     assert bad_amt.verified_count == 0
     assert bad_amt.dropped_count == 1
     assert "NUMERIC_MISMATCH_IN_SOURCE" in (bad_amt.citations[0].drop_reason or "")
+
+
+def test_traditional_hkex_unit_split_date_and_verified_multi_fact_synthesis() -> None:
+    """
+    结构性误杀修复验证：
+    1. 港股繁体无括号列头单位（人民幣百萬元）与简体百万元/亿元换算统一对齐；
+    2. 跨行资产负债表日期表头（於2025年...9月30日）合法放行，篡改日期仍 100% 拦截；
+    3. 含 >=2 个原文直接锚定硬事实的表格改写总结句免受词面 0.55 假阳性误杀，
+       而纯文字无事实幻觉或篡改任一数值仍严格拦截。
+    """
+    ev_hk = _make_evidence(
+        "C1",
+        (
+            "| 項目 | 人民幣百萬元 | 人民幣百萬元 |\n"
+            "| --- | --- | --- |\n"
+            "| 總收入 | 192,869 | 167,193 |\n"
+            "| 毛利 | 108,798 | 88,828 |\n"
+            "| 期內盈利 | 64,943 | 53,983 |\n"
+            "於2025 年 | 於2024 年\n9 月30 日 | 12 月31 日\n"
+            "| 資產總額 | 2,073,272 | 1,780,995 |"
+        ),
+        page_num=5,
+    )
+    verifier = CitationVerifier(min_fuzzy_score=0.55)
+
+    # 1. 繁体列头单位 + 简体换算亿元 + 跨行日期表头均通过
+    ok_hk = verifier.verify(
+        answer_text=(
+            "截至2025年9月30日，公司资产总额为2,073,272百万元，"
+            "当季总收入192,869百万元（约1,928.69亿元），毛利108,798百万元 [C1]。"
+        ),
+        evidences=[ev_hk],
+    )
+    assert ok_hk.verified_count == 1
+    assert ok_hk.dropped_count == 0
+
+    # 2. 跨行日期表头下篡改日期（9月29日）仍 100% 拦截
+    bad_hk_date = verifier.verify(
+        answer_text="截至2025年9月29日，公司资产总额为2,073,272百万元 [C1]。",
+        evidences=[ev_hk],
+    )
+    assert bad_hk_date.verified_count == 0
+    assert "NUMERIC_MISMATCH_IN_SOURCE" in (bad_hk_date.citations[0].drop_reason or "")
+
+    # 3. 含 >=2 个直接锚定硬事实但自然语言改写导致模糊分介于 0.42~0.55 时通过；
+    #    但若其中一个数字被篡改仍 100% 拦截
+    ev_tbl = _make_evidence(
+        "C2",
+        "| 指标 | 2024年 | 同比 |\n| --- | --- | --- |\n"
+        "| 营业收入 | 146,695百万元 | -10.93% |\n"
+        "| 归母净利润 | 44,508百万元 | -4.19% |",
+        page_num=16,
+    )
+    ok_synth = verifier.verify(
+        answer_text=(
+            "该银行当年录得营收146,695百万元，较上年下滑10.93%，"
+            "股东应占净利为44,508百万元，降幅4.19% [C2]。"
+        ),
+        evidences=[ev_tbl],
+    )
+    assert ok_synth.verified_count == 1
+
+    bad_synth = verifier.verify(
+        answer_text=(
+            "该银行当年录得营收146,695百万元，较上年下滑10.93%，"
+            "股东应占净利为44,999百万元，降幅4.19% [C2]。"
+        ),
+        evidences=[ev_tbl],
+    )
+    assert bad_synth.verified_count == 0
+    assert "NUMERIC_MISMATCH_IN_SOURCE" in (bad_synth.citations[0].drop_reason or "")

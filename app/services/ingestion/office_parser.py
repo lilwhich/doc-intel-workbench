@@ -20,9 +20,22 @@ from app.schemas.parsing import ParsedBlock, ParsedDocument
 ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 
 _HEADING_STYLE_RE = re.compile(r"^(?:heading|标题)\s*(\d+)$", re.IGNORECASE)
+_ILLEGAL_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _NUM_FRAG_LEFT_RE = re.compile(r"^[+-]?[0-9,.]+%?$")
 _NUM_FRAG_RIGHT_RE = re.compile(r"^[0-9,.]+%?$")
+_VALID_SINGLE_NUMBER_RE = re.compile(
+    r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$"
+)
+_VALID_NUMBER_PREFIX_RE = re.compile(
+    r"^[+-]?(?:\d{1,3}(?:,\d{3})*(?:,\d{0,3})?|\d+)(?:\.\d*)?%?$"
+)
 _CJK_OR_PUNCT_CHARS = "，、：（）()《》“”‘’—-"
+
+
+def _strip_illegal_control_chars(text: str) -> str:
+    if not text:
+        return text
+    return _ILLEGAL_CONTROL_CHARS_RE.sub("", text)
 
 
 def _is_cjk_char(ch: str) -> bool:
@@ -48,13 +61,26 @@ def _join_cell_lines(raw_text: str) -> str:
         prev_tail = merged[-1]
         nxt_head = nxt[0]
 
-        # 规则 1：窄列折断的数值片段（前后均为数值片段且至少一侧含 ,/. /%，防粘连独立年份）
+        # 规则 1：窄列折断的数值片段——仅当无缝拼接构成合法单数值（或折行中间前缀，如
+        # 2,464 + ,511, -> 2,464,511,、1,56 + 7,19 -> 1,567,19）且非两个独立完整格式化数值时
+        # 无缝拼接；严禁将多行独立数值（如 192,869 与 95,860）粘连为 192,86995,860。
         prev_token = merged.rsplit(" ", 1)[-1]
         nxt_token = nxt.split(" ", 1)[0]
+        joined_num = prev_token + nxt_token
+        prev_is_complete_formatted = bool(
+            _VALID_SINGLE_NUMBER_RE.fullmatch(prev_token)
+            and any(ch in prev_token for ch in (",", ".", "%"))
+        )
+        nxt_is_complete_formatted = bool(
+            _VALID_SINGLE_NUMBER_RE.fullmatch(nxt_token)
+            and any(ch in nxt_token for ch in (",", ".", "%"))
+        )
         is_wrapped_number = (
             bool(_NUM_FRAG_LEFT_RE.fullmatch(prev_token))
             and bool(_NUM_FRAG_RIGHT_RE.fullmatch(nxt_token))
             and any(ch in prev_token or ch in nxt_token for ch in (",", ".", "%"))
+            and bool(_VALID_NUMBER_PREFIX_RE.fullmatch(joined_num))
+            and not (prev_is_complete_formatted and nxt_is_complete_formatted)
         )
 
         # 规则 2：窄列折断的中文词内换行（句末标点不无缝粘连）
@@ -83,6 +109,7 @@ def sanitize_md_cell(value: Any) -> str:
         text = str(int(value))
     else:
         text = str(value)
+    text = _strip_illegal_control_chars(text)
     text = _join_cell_lines(text)
     return text.replace("|", "\\|")
 
@@ -167,7 +194,7 @@ def parse_docx(file_path: Path) -> ParsedDocument:
         tag = child.tag
         if tag.endswith("}p"):
             para = Paragraph(child, document)
-            text = para.text.strip()
+            text = _strip_illegal_control_chars(para.text).strip()
             if not text:
                 continue
             style_name = para.style.name if para.style is not None else None
@@ -332,7 +359,7 @@ def parse_xlsx(
                         content=md_table,
                         page_num=1,
                         bbox=[],
-                        section_hint=sheet_name,
+                        section_hint=_strip_illegal_control_chars(sheet_name),
                     )
                 )
     finally:

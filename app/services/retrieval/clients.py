@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.config import Settings
 from app.errors import LLMClientError, RetrievalError
 from app.schemas.extraction import TokenUsage
+from app.services.llm_retry import compute_retry_delay_seconds
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
@@ -176,7 +177,11 @@ class OpenAIEmbeddingClient:
                             response=resp,
                         )
                         if attempt < self._max_retries:
-                            await self._backoff(attempt)
+                            await self._backoff(
+                                attempt,
+                                status_code=resp.status_code,
+                                retry_after=resp.headers.get("Retry-After"),
+                            )
                             continue
                         raise RetrievalError(
                             f"Embedding API 重试后仍失败（HTTP {resp.status_code}）"
@@ -208,8 +213,19 @@ class OpenAIEmbeddingClient:
 
         raise RetrievalError("Embedding API 调用失败") from last_error
 
-    async def _backoff(self, attempt: int) -> None:
-        delay = self._retry_base_delay_seconds * (2**attempt)
+    async def _backoff(
+        self,
+        attempt: int,
+        *,
+        status_code: int | None = None,
+        retry_after: str | None = None,
+    ) -> None:
+        delay = compute_retry_delay_seconds(
+            attempt,
+            base_delay_seconds=self._retry_base_delay_seconds,
+            status_code=status_code,
+            retry_after_header=retry_after,
+        )
         if delay > 0:
             await asyncio.sleep(delay)
 
@@ -312,7 +328,11 @@ class HTTPRerankClient:
                             response=resp,
                         )
                         if attempt < self._max_retries:
-                            await self._backoff(attempt)
+                            await self._backoff(
+                                attempt,
+                                status_code=resp.status_code,
+                                retry_after=resp.headers.get("Retry-After"),
+                            )
                             continue
                         raise RetrievalError(
                             f"Rerank API 重试后仍失败（HTTP {resp.status_code}）"
@@ -344,8 +364,19 @@ class HTTPRerankClient:
 
         raise RetrievalError("Rerank API 调用失败") from last_error
 
-    async def _backoff(self, attempt: int) -> None:
-        delay = self._retry_base_delay_seconds * (2**attempt)
+    async def _backoff(
+        self,
+        attempt: int,
+        *,
+        status_code: int | None = None,
+        retry_after: str | None = None,
+    ) -> None:
+        delay = compute_retry_delay_seconds(
+            attempt,
+            base_delay_seconds=self._retry_base_delay_seconds,
+            status_code=status_code,
+            retry_after_header=retry_after,
+        )
         if delay > 0:
             await asyncio.sleep(delay)
 
@@ -475,7 +506,11 @@ class GeminiChatClient:
                             response=resp,
                         )
                         if attempt < self._max_retries:
-                            await self._backoff(attempt)
+                            await self._backoff(
+                                attempt,
+                                status_code=resp.status_code,
+                                retry_after=resp.headers.get("Retry-After"),
+                            )
                             continue
                         raise LLMClientError(
                             f"Gemini 生成请求重试后仍失败（HTTP {resp.status_code}）"
@@ -540,7 +575,11 @@ class GeminiChatClient:
                     async with client.stream("POST", url, json=payload, headers=headers) as resp:
                         if resp.status_code in _RETRYABLE_STATUS_CODES:
                             if attempt < self._max_retries:
-                                await self._backoff(attempt)
+                                await self._backoff(
+                                    attempt,
+                                    status_code=resp.status_code,
+                                    retry_after=resp.headers.get("Retry-After"),
+                                )
                                 continue
                             raise LLMClientError(
                                 f"Gemini 流式请求重试后仍失败（HTTP {resp.status_code}）"
@@ -576,8 +615,19 @@ class GeminiChatClient:
                         f"Gemini 流式请求失败（HTTP {exc.response.status_code}）"
                     ) from exc
 
-    async def _backoff(self, attempt: int) -> None:
-        delay = self._retry_base_delay_seconds * (2**attempt)
+    async def _backoff(
+        self,
+        attempt: int,
+        *,
+        status_code: int | None = None,
+        retry_after: str | None = None,
+    ) -> None:
+        delay = compute_retry_delay_seconds(
+            attempt,
+            base_delay_seconds=self._retry_base_delay_seconds,
+            status_code=status_code,
+            retry_after_header=retry_after,
+        )
         if delay > 0:
             await asyncio.sleep(delay)
 

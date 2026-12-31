@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_base_url: str = "https://generativelanguage.googleapis.com"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
-    llm_max_retries: int = Field(default=2, ge=0, le=5)
+    llm_max_retries: int = Field(default=3, ge=0, le=5)
     llm_retry_base_delay_seconds: float = Field(default=0.5, ge=0)
 
     # 结构化抽取与清洗复核配置

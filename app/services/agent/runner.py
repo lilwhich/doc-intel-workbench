@@ -662,7 +662,13 @@ class AgentRunner:
             return answer_text, "REFUSED", summary
 
         # 2. 精确路由分类：HYBRID_AGENT / SQL_ONLY / RAG_ONLY
-        if state.sql_called and state.doc_search_called:
+        # 调用了跨源 SQL+检索，或检索+安全计算器均记为 HYBRID_AGENT，避免计算轨迹被误标为纯 RAG_ONLY
+        has_successful_calc = any(
+            bool(item.get("ok")) for item in state.calc_results if isinstance(item, dict)
+        )
+        if (state.sql_called and state.doc_search_called) or (
+            state.doc_search_called and has_successful_calc
+        ):
             route_type: RouteType = "HYBRID_AGENT"
         elif state.sql_called:
             route_type = "SQL_ONLY"

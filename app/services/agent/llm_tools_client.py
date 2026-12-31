@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.config import Settings
 from app.errors import LLMClientError
 from app.schemas.extraction import TokenUsage
+from app.services.llm_retry import compute_retry_delay_seconds
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
@@ -126,7 +127,11 @@ class GeminiToolCallingClient:
                             response=resp,
                         )
                         if attempt < self._max_retries:
-                            await self._backoff(attempt)
+                            await self._backoff(
+                                attempt,
+                                status_code=resp.status_code,
+                                retry_after=resp.headers.get("Retry-After"),
+                            )
                             continue
                         raise LLMClientError(
                             f"Gemini 工具调用请求重试后仍失败（HTTP {resp.status_code}）"
@@ -153,8 +158,19 @@ class GeminiToolCallingClient:
 
         raise LLMClientError("Gemini 工具调用失败") from last_error
 
-    async def _backoff(self, attempt: int) -> None:
-        delay = self._retry_base_delay_seconds * (2**attempt)
+    async def _backoff(
+        self,
+        attempt: int,
+        *,
+        status_code: int | None = None,
+        retry_after: str | None = None,
+    ) -> None:
+        delay = compute_retry_delay_seconds(
+            attempt,
+            base_delay_seconds=self._retry_base_delay_seconds,
+            status_code=status_code,
+            retry_after_header=retry_after,
+        )
         if delay > 0:
             await asyncio.sleep(delay)
 

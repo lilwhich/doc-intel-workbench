@@ -102,3 +102,20 @@ def test_indomain_100_benchmark_has_no_regression() -> None:
         if decide_route(q["question"])["path"] == ("slow" if q["layer"] == "L3" else "fast")
     )
     assert correct >= 98, f"In-domain regression: {correct}/100"
+
+
+def test_gross_profit_lookup_stays_fast_while_margin_calc_routes_slow() -> None:
+    """单文档查询“毛利”属于查表事实走快路径，只有“毛利率”计算才触发慢路径。"""
+    d_lookup = decide_route(
+        "腾讯控股2025年第三季度的总收入、毛利和期内盈利分别是多少？",
+        borderline_policy="conservative_slow",
+    )
+    assert d_lookup["final_route"] == "fast"
+    assert "calc_explicit" not in d_lookup["matched"]
+
+    d_margin = decide_route(
+        "请计算腾讯控股2025年第三季度的毛利率是多少？",
+        borderline_policy="conservative_slow",
+    )
+    assert d_margin["final_route"] == "slow"
+    assert "calc_explicit" in d_margin["matched"]

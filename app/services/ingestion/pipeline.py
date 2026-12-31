@@ -17,7 +17,7 @@ from app.services.ingestion.chunker import chunk_document
 from app.services.ingestion.file_validator import ensure_path_within_dir
 from app.services.ingestion.ocr_router import OCRProvider, create_ocr_provider
 from app.services.ingestion.office_parser import parse_docx, parse_xlsx
-from app.services.ingestion.pdf_parser import parse_pdf
+from app.services.ingestion.pdf_parser import parse_pdf, sanitize_control_chars
 
 logger = logging.getLogger(__name__)
 
@@ -79,18 +79,26 @@ class IngestionPipeline:
                         delete(DocumentChunk).where(DocumentChunk.doc_id == doc_id)
                     )
                     for draft in chunk_drafts:
+                        clean_section = sanitize_control_chars(draft.section_title)
+                        clean_prefix = sanitize_control_chars(draft.context_prefix)
+                        clean_content = sanitize_control_chars(draft.content)
+                        clean_group = (
+                            sanitize_control_chars(draft.table_group_id)
+                            if draft.table_group_id is not None
+                            else None
+                        )
                         session.add(
                             DocumentChunk(
                                 doc_id=doc_id,
                                 chunk_index=draft.chunk_index,
-                                section_title=draft.section_title,
+                                section_title=clean_section,
                                 chunk_type=draft.chunk_type,
-                                context_prefix=draft.context_prefix,
-                                content=draft.content,
+                                context_prefix=clean_prefix,
+                                content=clean_content,
                                 page_num=draft.page_num,
                                 bbox=[b.to_dict() for b in draft.bbox],
                                 ocr_confidence=draft.ocr_confidence,
-                                table_group_id=draft.table_group_id,
+                                table_group_id=clean_group,
                             )
                         )
                     await session.execute(

@@ -174,7 +174,7 @@ def create_app(
 
     app = FastAPI(
         title=cfg.app_name,
-        version="1.5.1",
+        version="1.5.5",
         debug=cfg.debug,
         lifespan=lifespan,
     )

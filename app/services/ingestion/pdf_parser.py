@@ -43,6 +43,15 @@ _PAGE_NUMBER_RE = re.compile(
     r"第\s*\d{1,4}\s*页(?:\s*/\s*共\s*\d{1,4}\s*页)?|"
     r"\d{1,4}\s*/\s*\d{1,4})$"
 )
+# PostgreSQL UTF-8 严禁 NUL(\x00)，一并清理其余非法 ASCII 控制字符（保留 \t、\n、\r）
+_ILLEGAL_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def sanitize_control_chars(text: str) -> str:
+    """剥离 NUL（\\x00）及非法 ASCII 控制字符（保留 \\t、\\n、\\r），避免 PostgreSQL UTF-8 拒写。"""
+    if not text:
+        return text
+    return _ILLEGAL_CONTROL_CHARS_RE.sub("", text)
 
 # 用于识别新表头而非续表数据行的典型中文表头关键词（不含“合计”等数据汇总行标签）
 _TABLE_HEADER_KEYWORDS: tuple[str, ...] = (
@@ -309,14 +318,170 @@ def _is_valid_borderless_table(grid: list[list[str]]) -> bool:
     )
 
 
+def _split_aligned_stacked_rows(
+    raw_grid: list[list[str | None]],
+) -> list[list[str]]:
+    """
+    若 PyMuPDF 无竖线表格回退将多行水平记录压入同一逻辑行（各非空多行列均含相同行数 N >= 2），
+    先按行拆分为 N 行独立记录再做单元格清洗，防止多行财务科目与金额堆叠在单单元格内。
+    """
+    expanded: list[list[str]] = []
+    for raw_row in raw_grid:
+        if raw_row is None:
+            continue
+        split_cells: list[list[str]] = []
+        multi_counts: set[int] = set()
+        for cell in raw_row:
+            cleaned = sanitize_control_chars(str(cell or ""))
+            lines = [ln.strip() for ln in re.split(r"[\r\n]+", cleaned) if ln.strip()]
+            split_cells.append(lines)
+            if len(lines) >= 2:
+                multi_counts.add(len(lines))
+
+        # 仅当至少 2 列具有完全一致的多行数 N >= 2 且无其他冲突多行数时执行行展开
+        if (
+            len(multi_counts) == 1
+            and sum(1 for lines in split_cells if len(lines) >= 2) >= 2
+        ):
+            n_sub = next(iter(multi_counts))
+            for sub_idx in range(n_sub):
+                sub_row: list[str] = []
+                for lines in split_cells:
+                    if len(lines) == n_sub:
+                        sub_row.append(sanitize_md_cell(lines[sub_idx]))
+                    elif len(lines) == 1 and sub_idx == 0:
+                        sub_row.append(sanitize_md_cell(lines[0]))
+                    else:
+                        sub_row.append("")
+                if any(sub_row):
+                    expanded.append(sub_row)
+        else:
+            row_cells = [
+                sanitize_md_cell(sanitize_control_chars(str(cell or "")))
+                for cell in raw_row
+            ]
+            if any(row_cells):
+                expanded.append(row_cells)
+    return expanded
+
+
+def _looks_like_numeric_or_blank_cell(cell: str) -> bool:
+    stripped = cell.strip()
+    if not stripped or stripped in {"-", "—", "–", "/", "N/A", "n/a", "不适用", "不適用"}:
+        return True
+    cleaned = re.sub(r"[(),，.%％+\-—\s¥￥$€HKUSCNYRMB]+", "", stripped)
+    return bool(cleaned) and cleaned.isdigit()
+
+
+def _recover_dropped_left_label_column(
+    fitz_page: fitz.Page,
+    table,
+    raw_grid: list[list[str | None]],
+    tb_raw: tuple[float, float, float, float],
+    *,
+    f_width: float,
+    origin_x: float,
+) -> tuple[list[list[str | None]], tuple[float, float, float, float]]:
+    """
+    修复 PyMuPDF 无竖线表格检测常见缺陷：当仅捕获右侧数值列（左边界明显偏右且首列几乎全为数值）
+    而将左侧科目/行标签遗漏在 table.bbox 之外时，按物理行 y 坐标从同页文本行中回收左侧行标签列，
+    并同步扩展表格外接框 x0 避免后续正文提取重复输出。
+    """
+    if not raw_grid or f_width <= 0:
+        return raw_grid, tb_raw
+
+    rel_x0 = (float(tb_raw[0]) - origin_x) / f_width
+    if rel_x0 < 0.18:
+        return raw_grid, tb_raw
+
+    # 检查首列数据行（跳过表头第 0 行）是否几乎全为数值/空白（不含文字科目名）
+    data_rows = raw_grid[1:] if len(raw_grid) > 1 else raw_grid
+    first_col_vals = [
+        sanitize_control_chars(str(r[0] or "")).strip()
+        for r in data_rows
+        if r and len(r) > 0
+    ]
+    non_empty_first = [v for v in first_col_vals if v]
+    if not non_empty_first:
+        return raw_grid, tb_raw
+    numeric_ratio = sum(
+        1 for v in non_empty_first if _looks_like_numeric_or_blank_cell(v)
+    ) / len(non_empty_first)
+    if numeric_ratio < 0.70:
+        return raw_grid, tb_raw
+
+    rows_obj = getattr(table, "rows", None) or []
+    if len(rows_obj) != len(raw_grid):
+        return raw_grid, tb_raw
+
+    row_y_ranges: list[tuple[float, float]] = []
+    for r_obj in rows_obj:
+        rb = getattr(r_obj, "bbox", None)
+        if not rb or len(rb) != 4:
+            return raw_grid, tb_raw
+        row_y_ranges.append((float(rb[1]), float(rb[3])))
+
+    text_dict = fitz_page.get_text("dict") or {}
+    left_lines: list[tuple[float, float, float, str]] = []
+    for blk in text_dict.get("blocks") or []:
+        if blk.get("type") != 0:
+            continue
+        for line in blk.get("lines") or []:
+            lb = line.get("bbox")
+            if not lb or len(lb) != 4:
+                continue
+            lx0, ly0, lx1, ly1 = float(lb[0]), float(lb[1]), float(lb[2]), float(lb[3])
+            if lx1 > float(tb_raw[0]) + 6.0:
+                continue
+            if ly1 < float(tb_raw[1]) - 4.0 or ly0 > float(tb_raw[3]) + 4.0:
+                continue
+            text = sanitize_control_chars(
+                _extract_deduped_fitz_line_text(fitz_page, line)
+            ).strip()
+            if not text or _looks_like_numeric_or_blank_cell(text):
+                continue
+            left_lines.append((lx0, (ly0 + ly1) / 2.0, ly1 - ly0, text))
+
+    if len(left_lines) < 2:
+        return raw_grid, tb_raw
+
+    left_lines.sort(key=lambda item: (item[1], item[0]))
+    row_labels: list[list[str]] = [[] for _ in range(len(raw_grid))]
+    used_x0: list[float] = []
+
+    for lx0, lcy, _lh, text in left_lines:
+        matched_idx: int | None = None
+        best_dist = float("inf")
+        for idx, (ry0, ry1) in enumerate(row_y_ranges):
+            if ry0 - 3.0 <= lcy <= ry1 + 3.0:
+                dist = abs(lcy - (ry0 + ry1) / 2.0)
+                if dist < best_dist:
+                    best_dist = dist
+                    matched_idx = idx
+        if matched_idx is not None:
+            row_labels[matched_idx].append(text)
+            used_x0.append(lx0)
+
+    matched_rows = sum(1 for lbls in row_labels if lbls)
+    if matched_rows < 2:
+        return raw_grid, tb_raw
+
+    augmented: list[list[str | None]] = []
+    for idx, row in enumerate(raw_grid):
+        lbl = "\n".join(row_labels[idx]) if row_labels[idx] else ""
+        augmented.append([lbl, *list(row)])
+    new_x0 = min(float(tb_raw[0]), min(used_x0))
+    return augmented, (new_x0, float(tb_raw[1]), float(tb_raw[2]), float(tb_raw[3]))
+
+
 def _extract_fitz_borderless_tables(
     fitz_page: fitz.Page,
     page_num: int,
 ) -> list[_ExtractedTable]:
     """
     面向无任何矢量线条/矩形的纯文本对齐财报表格（如部分港股繁体季报/年报公告）的受门控回退：
-    调用 PyMuPDF `find_tables()` 检测对齐表格，并经 `_is_valid_borderless_table` 严格过滤，
-    仅保留合法数值表并归一化 bbox 至展示页面坐标系。
+    调用 PyMuPDF `find_tables()` 检测对齐表格，自动回收被截断的左侧科目列并展开对齐多行记录，
+    再经 `_is_valid_borderless_table` 严格过滤，仅保留合法数值表并归一化 bbox 至展示页面坐标系。
     """
     rect = fitz_page.rect
     f_width = float(rect.width)
@@ -336,12 +501,24 @@ def _extract_fitz_borderless_tables(
         tb_raw = getattr(table, "bbox", None)
         if not tb_raw or len(tb_raw) != 4:
             continue
+        try:
+            raw_grid = table.extract() or []
+        except Exception:
+            continue
+        recovered_grid, eff_tb = _recover_dropped_left_label_column(
+            fitz_page,
+            table,
+            raw_grid,
+            (float(tb_raw[0]), float(tb_raw[1]), float(tb_raw[2]), float(tb_raw[3])),
+            f_width=f_width,
+            origin_x=origin_x,
+        )
         norm_tb = normalize_bbox(
             page_num,
-            float(tb_raw[0]),
-            float(tb_raw[1]),
-            float(tb_raw[2]),
-            float(tb_raw[3]),
+            eff_tb[0],
+            eff_tb[1],
+            eff_tb[2],
+            eff_tb[3],
             f_width,
             f_height,
             origin_x=origin_x,
@@ -349,16 +526,7 @@ def _extract_fitz_borderless_tables(
         )
         if norm_tb is None:
             continue
-        try:
-            raw_grid = table.extract() or []
-        except Exception:
-            continue
-        grid = [
-            [sanitize_md_cell(str(cell or "")) for cell in row]
-            for row in raw_grid
-            if row is not None
-        ]
-        non_empty_rows = [r for r in grid if any(cell for cell in r)]
+        non_empty_rows = _split_aligned_stacked_rows(recovered_grid)
         if not _is_valid_borderless_table(non_empty_rows):
             continue
         results.append(_ExtractedTable(bbox=norm_tb, grid=non_empty_rows))
@@ -735,7 +903,7 @@ def _drain_pending_ocr(
         ocr_results = fut.result()
         page_blocks: list[ParsedBlock] = []
         for item in ocr_results:
-            text = item.text.strip()
+            text = sanitize_control_chars(item.text).strip()
             if not text:
                 continue
             item_bboxes = item.bbox if item.bbox else [full_page_bbox(page_num)]
@@ -809,7 +977,7 @@ def _parse_pdf_in_worker(
                 plumber_page = plumber_doc.pages[page_idx]
 
                 try:
-                    raw_text = fitz_page.get_text("text") or ""
+                    raw_text = sanitize_control_chars(fitz_page.get_text("text") or "")
                     effective_chars = len(re.sub(r"\s+", "", raw_text))
                     image_coverage = _compute_image_coverage_ratio(fitz_page)
 
@@ -865,7 +1033,13 @@ def _parse_pdf_in_worker(
         finally:
             plumber_doc.close()
 
-        blocks = [blk for page_blks in blocks_by_page for blk in page_blks]
+        blocks: list[ParsedBlock] = []
+        for page_blks in blocks_by_page:
+            for blk in page_blks:
+                cleaned_content = sanitize_control_chars(blk.content)
+                if cleaned_content != blk.content:
+                    blk = blk.model_copy(update={"content": cleaned_content})
+                blocks.append(blk)
         return ParsedDocument(
             file_type="pdf",
             page_count=page_count,
@@ -1036,7 +1210,9 @@ def _parse_electronic_page(
             if _point_in_any_bbox(cx, cy, table_bboxes):
                 continue
 
-            raw_line_text = _extract_deduped_fitz_line_text(fitz_page, line)
+            raw_line_text = sanitize_control_chars(
+                _extract_deduped_fitz_line_text(fitz_page, line)
+            )
             if not raw_line_text:
                 continue
 
@@ -1153,7 +1329,7 @@ def _parse_electronic_page(
             effective_grid = [prev_page_last_table_header, *grid]
 
         effective_grid = _dedupe_horizontal_header_colspan(effective_grid)
-        md_table = rows_to_markdown_table(effective_grid)
+        md_table = sanitize_control_chars(rows_to_markdown_table(effective_grid))
         if not md_table:
             last_table_header = None
             continue

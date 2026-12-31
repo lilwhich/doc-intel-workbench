@@ -68,6 +68,79 @@ _DIGIT_GROUP_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _COMPOSITE_LABEL_FIELDS = frozenset({"entity_name", "metric_name"})
 _LABEL_SEGMENT_SPLIT_RE = re.compile(r"[-/（）()、\s]+")
 _CONTROLLED_LABEL_SUFFIXES: tuple[str, ...] = ("分部",)
+_CN_YEAR_DIGIT_MAP: dict[str, str] = {
+    "零": "0",
+    "〇": "0",
+    "○": "0",
+    "一": "1",
+    "二": "2",
+    "三": "3",
+    "四": "4",
+    "五": "5",
+    "六": "6",
+    "七": "7",
+    "八": "8",
+    "九": "9",
+}
+_CN_YEAR_RE = re.compile(r"[一二][零〇○一二三四五六七八九]{3}(?=\s*年)")
+_ENTITY_SCOPE_TAIL_RE = re.compile(r"[（(][^）)]{1,16}[)）]\s*$")
+_ENTITY_LEGAL_SUFFIX_RE = re.compile(
+    r"(?:(?:银行|集团|控股|酒)?股份有限公司|(?:集团)?有限责任公司|(?:集团)?有限公司)$"
+)
+
+
+def _fold_cn_year_for_period(text: str) -> str:
+    """轻量中文数字年份折叠（如 二零二五年第三季 -> 2025年第三季、二〇二四年 -> 2024年）。"""
+    return _CN_YEAR_RE.sub(
+        lambda m: "".join(_CN_YEAR_DIGIT_MAP.get(ch, ch) for ch in m.group(0)),
+        text,
+    )
+
+
+def _is_entity_document_anchored(
+    raw_value: str,
+    *,
+    all_chunks: list[ChunkSourceRef],
+    doc_file_name: str | None = None,
+) -> bool:
+    """
+    针对 entity_name 字段的文档级锚定校验（放宽重复页眉被剥离的财务表格切片）：
+    只要 entity_name_raw（经简繁折叠）在同文档前 3 页切片（正文或章节标题）或文档标题/文件名中命中，
+    即视为已锚定通过，不再强求每个数据表切片重复出现公司全称。
+    """
+    compact_raw = _compact_for_anchor(raw_value)
+    if len(compact_raw) < 2:
+        return False
+
+    base_entity = _ENTITY_SCOPE_TAIL_RE.sub("", raw_value.strip()).strip()
+    compact_base = _compact_for_anchor(base_entity) or compact_raw
+
+    front_parts: list[str] = []
+    for chunk in all_chunks:
+        if chunk.page_num <= 3:
+            if chunk.content:
+                front_parts.append(chunk.content)
+            if chunk.section_title:
+                front_parts.append(chunk.section_title)
+    if doc_file_name:
+        front_parts.append(doc_file_name)
+
+    compact_front = _compact_for_anchor("\n".join(front_parts))
+    if not compact_front:
+        return False
+
+    if compact_base in compact_front:
+        return True
+
+    # 兼容封面大标题仅保留简称/文件名场景（如“贵州茅台酒股份有限公司”匹配“贵州茅台”）：
+    # 剥离法定组织形式后缀，仅放行 >=2 字核心商号在同文档前 3 页或文件名中的精确命中
+    stem = _ENTITY_LEGAL_SUFFIX_RE.sub("", base_entity)
+    compact_stem = _compact_for_anchor(stem)
+    if len(compact_stem) >= 2 and compact_stem in compact_front:
+        return True
+
+    short_stem = re.sub(r"(?:控股|集团|股份|酒)$", "", compact_stem)
+    return len(short_stem) >= 3 and short_stem in compact_front
 
 
 class ReviewCandidate(BaseModel):
@@ -134,7 +207,7 @@ def _is_fiscal_period_anchored(
        与目标标准化期间完全一致时放行；
     3. 严禁放行“上年同期/上年度末”跨年回退，确保无年表头被错抽为早一年时仍 100% 触发 TIER2 拦截。
     """
-    norm_raw = _normalize_for_grounding(raw_value)
+    norm_raw = _fold_cn_year_for_period(_normalize_for_grounding(raw_value))
     try:
         target_period = normalize_fiscal_period(norm_raw)
     except ValueError:
@@ -146,7 +219,7 @@ def _is_fiscal_period_anchored(
         else:
             return False
 
-    norm_source = _normalize_for_grounding(combined_source)
+    norm_source = _fold_cn_year_for_period(_normalize_for_grounding(combined_source))
     for match in _SOURCE_FISCAL_PERIOD_RE.finditer(norm_source):
         candidate = match.group(0)
         try:
@@ -382,6 +455,7 @@ class ThreeTierGatekeeper:
         anchored_fields: list[AnchoredFieldExtraction],
         all_chunks: list[ChunkSourceRef],
         doc_fiscal_period: str | None = None,
+        doc_file_name: str | None = None,
     ) -> RecordGateResult:
         # 将 anchored_fields 按标准字段名索引（与 cleaning_engine 的别名归一一致）
         anchored_by_field: dict[str, AnchoredFieldExtraction] = {}
@@ -421,6 +495,7 @@ class ThreeTierGatekeeper:
                 all_chunks=all_chunks,
                 extra_tier1_reasons=extra_t1,
                 doc_fiscal_period=doc_fiscal_period,
+                doc_file_name=doc_file_name,
             )
             evaluations[field_name] = evaluation
             if evaluation.review_candidate is not None:
@@ -442,6 +517,7 @@ class ThreeTierGatekeeper:
         all_chunks: list[ChunkSourceRef],
         extra_tier1_reasons: list[str],
         doc_fiscal_period: str | None = None,
+        doc_file_name: str | None = None,
     ) -> FieldGateEvaluation:
         triggered_tiers: list[TriggerTier] = []
         reasons: list[str] = []
@@ -512,16 +588,30 @@ class ThreeTierGatekeeper:
                     fuzzy_score = best_global
                     source_text_for_anchor = best_global_text
 
-            if not anchored.evidence_quote.strip():
-                if "TIER2_GROUNDING" not in triggered_tiers:
-                    triggered_tiers.append("TIER2_GROUNDING")
-                reasons.append("缺少原文摘录 evidence_quote，无法完成原文锚定")
-            elif fuzzy_score is not None and fuzzy_score < self._min_fuzzy_score:
-                if "TIER2_GROUNDING" not in triggered_tiers:
-                    triggered_tiers.append("TIER2_GROUNDING")
-                reasons.append(
-                    f"原文摘录模糊匹配分 {fuzzy_score} 低于阈值 {self._min_fuzzy_score}"
+            # 针对 entity_name 字段允许文档级锚定（同文档前 3 页切片或文档标题/文件名命中），
+            # 消除无页眉财务数据表切片引发的假告警；严禁放宽数值与期间字段的防篡改底线。
+            entity_doc_anchored = (
+                field_name == "entity_name"
+                and anchored.source_chunk_valid
+                and bool(anchored.raw_value.strip())
+                and _is_entity_document_anchored(
+                    anchored.raw_value,
+                    all_chunks=all_chunks,
+                    doc_file_name=doc_file_name,
                 )
+            )
+
+            if not entity_doc_anchored:
+                if not anchored.evidence_quote.strip():
+                    if "TIER2_GROUNDING" not in triggered_tiers:
+                        triggered_tiers.append("TIER2_GROUNDING")
+                    reasons.append("缺少原文摘录 evidence_quote，无法完成原文锚定")
+                elif fuzzy_score is not None and fuzzy_score < self._min_fuzzy_score:
+                    if "TIER2_GROUNDING" not in triggered_tiers:
+                        triggered_tiers.append("TIER2_GROUNDING")
+                    reasons.append(
+                        f"原文摘录模糊匹配分 {fuzzy_score} 低于阈值 {self._min_fuzzy_score}"
+                    )
 
             # 双重防造假：即使 evidence_quote 存在，raw_value 也必须在摘录或来源块原文中锚定
             full_doc_text = "\n".join(c.content for c in all_chunks)
@@ -549,13 +639,17 @@ class ThreeTierGatekeeper:
                 if adj_parts:
                     anchor_source = "\n".join(adj_parts)
 
-            if anchored.raw_value.strip() and not _is_raw_value_anchored(
-                anchored.raw_value,
-                anchored.evidence_quote,
-                anchor_source,
-                field_name=field_name,
-                full_doc_text=full_doc_text,
-                doc_fiscal_period=doc_fiscal_period,
+            if (
+                not entity_doc_anchored
+                and anchored.raw_value.strip()
+                and not _is_raw_value_anchored(
+                    anchored.raw_value,
+                    anchored.evidence_quote,
+                    anchor_source,
+                    field_name=field_name,
+                    full_doc_text=full_doc_text,
+                    doc_fiscal_period=doc_fiscal_period,
+                )
             ):
                 if "TIER2_GROUNDING" not in triggered_tiers:
                     triggered_tiers.append("TIER2_GROUNDING")
