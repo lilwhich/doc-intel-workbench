@@ -47,8 +47,8 @@ fields:
       - normalize_fiscal_period
     validators:
       - type: regex
-        pattern: "^\\d{4}-(FY|H[12]|Q[1-4]|(0[1-9]|1[0-2]))$"
-        message: "会计期间标准化格式不合法（应为 YYYY-FY / YYYY-H1 / YYYY-Q1 / YYYY-MM）"
+        pattern: "^\\d{4}-(FY|H[12]|Q[1-4]|9M|(0[1-9]|1[0-2]))$"
+        message: "会计期间标准化格式不合法（应为 YYYY-FY / YYYY-H1 / YYYY-Q1 / YYYY-9M / YYYY-MM）"
 
   metric_name:
     aliases:

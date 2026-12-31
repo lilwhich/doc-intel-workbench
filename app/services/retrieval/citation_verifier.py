@@ -10,7 +10,7 @@ from rapidfuzz import fuzz
 
 from app.schemas.chat import CitationItem, CitationsSummary
 from app.schemas.parsing import BBox
-from app.services.cleaning.registry import to_simplified_finance
+from app.services.cleaning.registry import infer_document_fiscal_period, to_simplified_finance
 from app.services.retrieval.hybrid_retriever import RetrievedEvidence
 
 # 匹配 [C1]、[C1][C2]、[C1, C2]、[C1,C2] 等标准角标格式
@@ -29,7 +29,7 @@ _MULTI_SPACE_RE = re.compile(r"\s+")
 # 关键数值提取：完整日期、百分比、含小数/千分位/一位数/单位金额、字母数字编码、中文常见数值
 _ISO_DATE_RE = re.compile(r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b")
 _CN_DATE_RE = re.compile(r"\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]")
-_PERCENT_RE = re.compile(r"(?<![A-Za-z0-9.])([+-])?(\d+(?:\.\d+)?)%")
+_PERCENT_RE = re.compile(r"(?<![A-Za-z0-9.,])([+-])?(\d+(?:,\d{3})*(?:\.\d+)?)%")
 _CODE_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z]{1,6}[-_/][A-Za-z0-9\-_/]*\d+[A-Za-z0-9\-_/]*(?![A-Za-z0-9])"
 )
@@ -59,26 +59,32 @@ _POS_DIR_ANY_RE = re.compile(r"上升|增加|增长|提高|上涨|扩大|盈利|
 _NON_MONETARY_SUFFIX_RE = re.compile(
     r"^(?:条|款|项|章|节|页|号|年|月|日|天|晚|小时|分钟|秒|份|个|家|人|名|次|倍|位|级|类)"
 )
+_CURR_WITH_OPT_PAREN = (
+    r"(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)"
+    r"(?:\s*[（(][^）)\d]{1,12}[)）])?"
+)
+_OPT_PAREN_NOTE = r"(?:\s*[,，；;、][^）)]{0,16})?"
 _TABLE_QIAN_CONTEXT_RE = re.compile(
-    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*千元"
-    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*千元\s*[)）]"
-    r"|(?<![\d.])(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)\s*千元)"
+    rf"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:{_CURR_WITH_OPT_PAREN})?\s*千元"
+    rf"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:{_CURR_WITH_OPT_PAREN})?\s*千元{_OPT_PAREN_NOTE}\s*[)）]"
+    rf"|(?<![\d.]){_CURR_WITH_OPT_PAREN}\s*千元)"
 )
 _TABLE_WAN_CONTEXT_RE = re.compile(
-    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:万元|萬元)"
-    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:万元|萬元)\s*[)）]"
-    r"|(?<![\d.])(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)\s*(?:万元|萬元))"
+    rf"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:{_CURR_WITH_OPT_PAREN})?\s*(?:万元|萬元)"
+    rf"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:{_CURR_WITH_OPT_PAREN})?\s*(?:万元|萬元){_OPT_PAREN_NOTE}\s*[)）]"
+    rf"|(?<![\d.]){_CURR_WITH_OPT_PAREN}\s*(?:万元|萬元))"
 )
 _TABLE_BAIWAN_CONTEXT_RE = re.compile(
-    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:百万元|百萬元)"
-    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:百万元|百萬元)\s*[)）]"
-    r"|(?<![\d.])(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)\s*(?:百万元|百萬元))"
+    rf"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:{_CURR_WITH_OPT_PAREN})?\s*(?:百万元|百萬元)"
+    rf"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:{_CURR_WITH_OPT_PAREN})?\s*(?:百万元|百萬元){_OPT_PAREN_NOTE}\s*[)）]"
+    rf"|(?<![\d.]){_CURR_WITH_OPT_PAREN}\s*(?:百万元|百萬元))"
 )
 _TABLE_YI_CONTEXT_RE = re.compile(
-    r"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:亿元|億元)"
-    r"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)?\s*(?:亿元|億元)\s*[)）]"
-    r"|(?<![\d.])(?:人民[币幣]|港元|港[币幣]|美元|CNY|RMB|HKD|USD)\s*(?:亿元|億元))"
+    rf"(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]\s*(?:{_CURR_WITH_OPT_PAREN})?\s*(?:亿元|億元)"
+    rf"|[（(]\s*(?:(?:货币|貨幣|金额|金額)?[单單]位\s*[:：]\s*)?(?:{_CURR_WITH_OPT_PAREN})?\s*(?:亿元|億元){_OPT_PAREN_NOTE}\s*[)）]"
+    rf"|(?<![\d.]){_CURR_WITH_OPT_PAREN}\s*(?:亿元|億元))"
 )
+_DOUBLE_PUNCT_AFTER_STRIP_RE = re.compile(r"[，,、；;]\s*。")
 _MD_ITALIC_WRAP_RE = re.compile(r"(?<!\d)\*([^*\n]+?)\*(?!\d)")
 
 
@@ -132,15 +138,17 @@ def is_layer2_unanswerable(answer_text: str) -> bool:
 def strip_unanswerable_prefix(answer_text: str) -> str:
     """剥离 Layer 2 拒答内部标记 [UNANSWERABLE]，避免向终端用户透出协议前缀。"""
     stripped = _UNANSWERABLE_STRIP_RE.sub("", answer_text or "", count=1)
-    stripped = _UNANSWERABLE_INLINE_RE.sub("", stripped).strip()
+    stripped = _UNANSWERABLE_INLINE_RE.sub("", stripped)
+    stripped = _DOUBLE_PUNCT_AFTER_STRIP_RE.sub("。", stripped).strip()
     return stripped or _LAYER2_EMPTY_REFUSAL_FALLBACK
 
 
 def strip_unanswerable_markers(answer_text: str) -> str:
-    """剥离多子问部分回答中残留的内部 [UNANSWERABLE] 标记，严禁向终端用户泄漏协议标签。"""
+    """剥离残留内部 [UNANSWERABLE] 标记并清理双标点，严禁向终端用户泄漏协议标签。"""
     if not answer_text or "[unanswerable]" not in answer_text.lower():
         return answer_text
     cleaned = _UNANSWERABLE_INLINE_RE.sub("", answer_text)
+    cleaned = _DOUBLE_PUNCT_AFTER_STRIP_RE.sub("。", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned
 
@@ -689,7 +697,7 @@ def _check_numeric_anchoring(
     source_has_pos_dir = bool(_POS_DIR_ANY_RE.search(norm_source))
     for pct_m in _PERCENT_RE.finditer(norm_claim):
         pct = pct_m.group(0)
-        num_part = pct_m.group(2)
+        num_part = pct_m.group(2).replace(",", "")
         pct_sign, from_neg_word = _infer_sign_from_context(
             norm_claim, pct_m.start(), pct_m.group(1)
         )
@@ -697,7 +705,7 @@ def _check_numeric_anchoring(
             direct_facts += 1
             continue
 
-        # 兼容原文为小数比率（如 0.0600 对应 6%），强制走数字边界且排除非比率单位
+        # 兼容原文为小数比率（如 0.0600 对应 6%）及整数/小数倍数（如 27倍 对应 2,700%）
         ratio_matched = False
         try:
             dec_ratio = Decimal(num_part) / Decimal("100")
@@ -708,6 +716,15 @@ def _check_numeric_anchoring(
             }
             for v in ratio_variants:
                 if abs(dec_ratio) > Decimal("1") and "." not in v:
+                    # 大于 100% 整数倍（如 2,700% -> 27）仅匹配“27倍”，阻断 800% 命中 800000
+                    mult_pat = r"(?<![\d.])([+-])?" + re.escape(v) + r"倍"
+                    for mm in re.finditer(mult_pat, compact_source):
+                        src_s, _ = _infer_sign_from_context(compact_source, mm.start(), mm.group(1))
+                        if src_s == pct_sign:
+                            ratio_matched = True
+                            break
+                    if ratio_matched:
+                        break
                     continue
                 if _contains_number(
                     compact_source,
@@ -913,11 +930,78 @@ def _score_claim_against_source(norm_claim: str, norm_source: str) -> float:
     return round(min(1.0, max(partial, coverage)), 4)
 
 
-def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> float:
+_GROUNDING_Q_MAP: dict[str, str] = {
+    "1": "Q1",
+    "一": "Q1",
+    "2": "Q2",
+    "二": "Q2",
+    "3": "Q3",
+    "三": "Q3",
+    "4": "Q4",
+    "四": "Q4",
+}
+_GROUNDING_YTD9_RE = re.compile(
+    r"(?:截至\s*(20\d{2})\s*年\s*9\s*月\s*30\s*日止九个月|"
+    r"(20\d{2})\s*年?\s*(?:前三季度|首三季度|1\s*[-~—至到]\s*9\s*月))"
+)
+_GROUNDING_Q3_3M_RE = re.compile(r"截至\s*(20\d{2})\s*年\s*9\s*月\s*30\s*日止三个月")
+_GROUNDING_QUARTER_RE = re.compile(
+    r"(20\d{2})\s*年?\s*(?:第?([1-4一二三四])季度?|[-_/]?Q([1-4]))",
+    re.IGNORECASE,
+)
+_GROUNDING_H1_RE = re.compile(
+    r"(20\d{2})\s*年?\s*(?:半年度|上半年|中期|[-_/]?H1)",
+    re.IGNORECASE,
+)
+_GROUNDING_H2_RE = re.compile(r"(20\d{2})\s*年?\s*(?:下半年|[-_/]?H2)", re.IGNORECASE)
+_GROUNDING_FY_RE = re.compile(r"(20\d{2})\s*(?:年年度|年度|全年|[-_/]?FY)", re.IGNORECASE)
+_GROUNDING_REL_YTD_RE = re.compile(r"本?年初至本?报告期期?末")
+_GROUNDING_REL_CURR_RE = re.compile(r"本报告期(?:单季|末)?")
+_GROUNDING_DUP_PAREN_PERIOD_RE = re.compile(r"(20\d{2}-[A-Z0-9]+)\s*[（(]\s*\1\s*[)）]")
+
+
+def _canonicalize_periods_for_grounding(
+    text: str,
+    *,
+    doc_fiscal_period: str | None = None,
+) -> str:
+    """
+    在计算 fuzzy_score 前对财务期间表达做同义归一（如 2025年第三季度 <-> 2025-Q3 <-> 本报告期、
+    2025年前三季度 <-> 2025-9M <-> 年初至报告期末），死守 0.55 底线而不降阈值，
+    并严格保留年份区分（2024-Q3 绝不等于 2025-Q3）。
+    """
+    out = _GROUNDING_YTD9_RE.sub(lambda m: f"{m.group(1) or m.group(2)}-9M", text)
+    out = _GROUNDING_Q3_3M_RE.sub(r"\1-Q3", out)
+    out = _GROUNDING_QUARTER_RE.sub(
+        lambda m: f"{m.group(1)}-{_GROUNDING_Q_MAP[m.group(2) or m.group(3)]}",
+        out,
+    )
+    out = _GROUNDING_H1_RE.sub(r"\1-H1", out)
+    out = _GROUNDING_H2_RE.sub(r"\1-H2", out)
+    out = _GROUNDING_FY_RE.sub(r"\1-FY", out)
+
+    if doc_fiscal_period:
+        m_dp = re.match(r"^(\d{4})-(.+)$", doc_fiscal_period)
+        if m_dp:
+            dp_year, dp_suffix = m_dp.group(1), m_dp.group(2)
+            ytd_target = f"{dp_year}-9M" if dp_suffix == "Q3" else doc_fiscal_period
+            out = _GROUNDING_REL_YTD_RE.sub(ytd_target, out)
+            out = _GROUNDING_REL_CURR_RE.sub(doc_fiscal_period, out)
+
+    out = _GROUNDING_DUP_PAREN_PERIOD_RE.sub(r"\1", out)
+    return out
+
+
+def _compute_sentence_grounding_score(
+    claim_sentence: str,
+    raw_content: str,
+    *,
+    doc_fiscal_period: str | None = None,
+) -> float:
     """
     仅针对原始 content（不含 context_prefix）计算句级词面锚定分（0.000 - 1.000）。
     结合 rapidfuzz partial_ratio 与实义分词覆盖率，兼顾正文原句与 Markdown 表格回答；
-    当答句包含“根据《文档名》的规定，”等长导语前缀时，同时核验剥离导语后的核心陈述分。
+    在保持 0.55 底线不变的前提下，对期间同义表达做确定性归一，并在含长导语前缀时核验核心陈述分。
     """
     norm_claim = to_simplified_finance(_normalize_text(claim_sentence))
     norm_source = to_simplified_finance(_normalize_text(raw_content))
@@ -925,6 +1009,15 @@ def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> 
         return 0.0
 
     best = _score_claim_against_source(norm_claim, norm_source)
+    canon_claim = _canonicalize_periods_for_grounding(
+        norm_claim, doc_fiscal_period=doc_fiscal_period
+    )
+    canon_source = _canonicalize_periods_for_grounding(
+        norm_source, doc_fiscal_period=doc_fiscal_period
+    )
+    if canon_claim != norm_claim or canon_source != norm_source:
+        best = max(best, _score_claim_against_source(canon_claim, canon_source))
+
     stripped_core = _ATTRIBUTION_LEADIN_RE.sub("", norm_claim).strip()
     if (
         stripped_core
@@ -932,6 +1025,11 @@ def _compute_sentence_grounding_score(claim_sentence: str, raw_content: str) -> 
         and len(re.sub(r"\s+", "", stripped_core)) >= 8
     ):
         best = max(best, _score_claim_against_source(stripped_core, norm_source))
+        canon_core = _canonicalize_periods_for_grounding(
+            stripped_core, doc_fiscal_period=doc_fiscal_period
+        )
+        if canon_core != stripped_core or canon_source != norm_source:
+            best = max(best, _score_claim_against_source(canon_core, canon_source))
     return best
 
 
@@ -979,9 +1077,10 @@ class CitationVerifier:
         evidence_map = {ev.cite_key.upper(): ev for ev in evidences}
         raw_sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(answer_text) if s.strip()]
 
-        # 汇总同回答中同文档同页的已召回证据表头单位声明（如“单位：千元/万元/亿元”），
-        # 仅用于同页相邻表格块继承表级单位，严禁跨文档或跨页外溢。
+        # 汇总同回答同文档同页（及同拆分表组）的已召回表头单位声明（如“单位：千元/万元/亿元”），
+        # 仅用于同文档同页/同表组相邻表格块继承表级单位，严禁跨文档外溢。
         page_unit_context: dict[tuple[object, int], list[str]] = {}
+        table_group_unit_context: dict[tuple[object, str], list[str]] = {}
         for ev in evidences:
             if (
                 _TABLE_QIAN_CONTEXT_RE.search(ev.content)
@@ -990,6 +1089,10 @@ class CitationVerifier:
                 or _TABLE_YI_CONTEXT_RE.search(ev.content)
             ):
                 page_unit_context.setdefault((ev.doc_id, int(ev.page_num)), []).append(ev.content)
+                if ev.table_group_id:
+                    table_group_unit_context.setdefault(
+                        (ev.doc_id, ev.table_group_id), []
+                    ).append(ev.content)
 
         # 先执行句级逐条核验，再按 cite_key 聚合去重返回前端，并在 summary 中保留句级原始计数
         raw_items: list[CitationItem] = []
@@ -1015,6 +1118,10 @@ class CitationVerifier:
                 same_page_units_parts.extend(
                     page_unit_context.get((ev.doc_id, int(ev.page_num)), [])
                 )
+                if ev.table_group_id:
+                    same_page_units_parts.extend(
+                        table_group_unit_context.get((ev.doc_id, ev.table_group_id), [])
+                    )
             same_page_unit_ctx = "\n".join(dict.fromkeys(same_page_units_parts))
 
             for key in dict.fromkeys(cite_keys):
@@ -1054,10 +1161,15 @@ class CitationVerifier:
                     fact_counter=fact_counter,
                 )
                 direct_fact_count = fact_counter[0] if fact_counter else 0
-                # 2. 词面模糊锚定分（仅对原始 content）
-                score_single = _compute_sentence_grounding_score(claim_text, ev.content)
+                # 2. 词面模糊锚定分（仅对原始 content；对期间同义表达先归一，死守 0.55 底线）
+                ev_doc_period = infer_document_fiscal_period(ev.file_name)
+                score_single = _compute_sentence_grounding_score(
+                    claim_text, ev.content, doc_fiscal_period=ev_doc_period
+                )
                 score_combined = (
-                    _compute_sentence_grounding_score(claim_text, combined_raw_content)
+                    _compute_sentence_grounding_score(
+                        claim_text, combined_raw_content, doc_fiscal_period=ev_doc_period
+                    )
                     if len(valid_in_sentence) > 1
                     else score_single
                 )

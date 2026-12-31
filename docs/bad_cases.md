@@ -344,5 +344,24 @@
     - `T3-12`：[citation_verifier.py](../app/services/retrieval/citation_verifier.py)、[rag_service.py](../app/services/retrieval/rag_service.py)、[runner.py](../app/services/agent/runner.py) 在同步 JSON、RAG SSE 流式与 Agent 模式下统一剥离 `[UNANSWERABLE]` 内部标记；[agent_system_v1.txt](../configs/prompts/agent_system_v1.txt) 与 [sql_schema_context_v1.txt](../configs/prompts/sql_schema_context_v1.txt) 引导合同台账首轮宽查询避免盲猜 `LIKE`。复验华南师大 Q21（同步 + SSE）零标记泄漏，跨合同 Q18 首轮即执行无 `LIKE` 宽查询（`SQL_ONLY`，`10.3 s`）。
   - **全量质量门禁**：`ruff check app scripts eval tests` 0 错误；`pytest -q` **`499 passed, 0 failed`**。
 
+---
+
+### Case 18：`v1.5.2–v1.5.6` 连续五轮零污染真实盲测（`test4`–`test8`）演进沉淀与已知边界
+
+- **复现来源**：基于各冻结版本在独立隔离库执行的连续五轮“只测不改”零污染公开素材实测（每批 8 份全新 PDF，合计 40 份 / 1,957 页；截至 `test8` 批全库累计 **66 份 / 4,020 页**，另保留 1 份未触碰手动演示素材，完整批次数据见 [validation-ledger.md](reports/validation-ledger.md)）：
+  - `test4`（`v1.5.1` 含 `test3` 修复 `f84d4e2`，700 页）→ `v1.5.2`：解决百万元/百萬元未乘 `10^6`（P0）、泛称主体（`本集团`）、预算与成交价混入、银行账号/手机输出脱敏及 **Chunk 级增量热同步**（复核热同步实测 ~`2.65 s`）；
+  - `test5`（`v1.5.2` `7b1114a`，501 页）→ `v1.5.3`：解决 HITL 修正错年唯一键冲突 HTTP 500（P0）、多子项部分拒答泄漏 `[UNANSWERABLE]`（`5 → 0`）、补齐座机号脱敏与 `009` 视图；
+  - `test6`（`v1.5.3` `8a5891b`，232 页）→ `v1.5.4`：解决多文档对比被 Layer 1 平坦门控误拒（`T6-01`）、无年季度表头 `TIER2` 假告警（`T6-02`）与港股 PyMuPDF 表格回退（`T6-03`）；
+  - `test7`（`v1.5.4` `59f5b23`，245 页）→ `v1.5.5`：解决 PDF 含 `\x00` 控制字符致 PG UTF-8 入库崩溃（P0）、传真与分机号脱敏绕过、港股 IFRS 排除法视图（`010`）、表格多行数值防粘连与左列科目回收、多文档平坦门控解耦及全链路 `429 Retry-After` 退避；
+  - `test8`（`v1.5.5` `6510198`，279 页，[v1.5.5-real-corpus-test8-validation-report.md](reports/v1.5.5-real-corpus-test8-validation-report.md)）→ `v1.5.6`：
+    1. **`T8-01`（P0）`YYYY-9M` 期间规则与 SQL 简称防空查**：`report_rules.yaml` 补齐 `9M` 正则、`sql_schema_context_v1.txt` 补齐 `2025-9M` 与实体全称/简称宽查询引导，根治小米/工业富联 `2025-9M` 落 `UNKNOWN-PERIOD` 及 HITL `/resolve` 报 422 死锁；
+    2. **`T8-02`（P1）纯坐标重叠描边去重**：取消 `±1.0pt` 裁剪外扩、`round(y0/3.0)` 分桶与中文叠字文本正则，改为仅检测到同坐标重叠字符/span（`|dx|<0.8pt` 且 `|dy|<0.8pt`）才触发重影去重并按纯 `x0` 排序，消除小米 `28/118 → 0` 切片撕裂粘连且零误伤正常中文叠词；
+    3. **`T8-03..T8-09`（P1/P2）**：区分项目实质条款（`■是/■否`）与通用采购政策条文、多子问自适应扩容（`top_k: 5→8` + 0-LLM 本地 BM25 子句补召回）、嵌套括号表头单位/千分位百分比与同页表前单位联动（死守 `fuzzy_score = 0.55` 底线，通过期间同义归一修复 `Q07`）、港股三/九个月跨行表头锚定与 `上年度末/上年年末/上年末` 锚定（严禁放宽 `上期末` 与拆行 `evidence_quote`）、复合子表头（2–3 行）拆表继承、表前 `附件N` 绑定与招标代理机构禁止抽为 `party_b`。
+- **定向复验与质量门禁**：在独立库 `doc_intel_test8_v156`（不重复计入台账总数）完成定向复验——工业富联 `0` 告警直达 `INDEXED`，小米 `T1: 4→0`、`T2: 14→8` 且 HITL `8/8 resolve` 后正常 `INDEXED`、正文撕裂归零（`28→0`），`Q01`/`Q07`/`Q17`/`Q26` 全部通过；全量门禁 `ruff check app scripts eval tests` 0 错误、`pytest -q` **`566 passed, 0 failed, 0 warnings`**。
+- **诚实保留的已知边界（不夸大、不拆东墙补西墙）**：
+  1. **复杂港股无框线表（`T7-04`）**：无竖线且行标签完全脱离表格网格的极端港股报表，在换行防粘连与左列回收后仍可能残留局部跨列噪声，依赖三层门控进入人工复核兜底；
+  2. **超长跨页宽表多城并发查表（`T7-08`）**：跨 10 页以上 200+ 实体宽表（如 268 国/城差旅标准）单问同时查 4 城时，即使启用多子问扩容（`top_k: 5→8`）与拆表复合子表头继承，单次检索窗口仍可能遗漏离散页（Layer 2 诚实声明证据缺失，不编造数值）；
+  3. **PII 脱敏边界与台账口径红线（`T8-10` / `T8-07`）**：问答中间件维持号段类 PII（银行账号/手机/座机/传真/分机号）脱敏规格，不对自然人姓名脱敏；港股“非 IFRS 经调整净利润”不抽入 `financial_metrics_ledger`，避免与法定净利润同入 `010` 视图导致 SQL 双倍错账，由 RAG 原文回答。
+
 
 

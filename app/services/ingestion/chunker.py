@@ -36,19 +36,83 @@ _MD_SEPARATOR_RE = re.compile(r"^\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$")
 _PRE_TABLE_PREFIX_RE = re.compile(
     r"^(?:附?表\s*\d+|附件\s*\d+|(?:货币|貨幣|金额|金額|计量|計量)?[单單]位|（续表|\(续表)"
 )
+_PRE_TABLE_ANCHOR_STOP_RE = re.compile(r"^(?:附?表|附件)\s*\d+")
+_PRE_TABLE_UNIT_LINE_RE = re.compile(
+    r"^(?:(?:货币|貨幣|金额|金額|计量|計量)?[单單]位\s*[:：]|(?:币种|幣種)\s*[:：])"
+)
 _PRE_TABLE_SENTENCE_END = ("。", "！", "!", "？", "?", "；", ";")
 
 
 def _is_pre_table_short_attr(text: str) -> bool:
-    """判断同页紧邻表格前的短文本是否属于表前属性行、表名或单位声明（<= 40 字符）。"""
+    """判断同页紧邻表格前的短文本是否属于表前属性/表名/附件编号/单位声明（<=40字，<=2行）。"""
     cleaned = text.strip()
-    if not cleaned or len(cleaned) > 40 or "\n" in cleaned:
+    if not cleaned or len(cleaned) > 40:
         return False
-    if ":" in cleaned or "：" in cleaned:
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    if not lines or len(lines) > 2:
+        return False
+    if len(lines) == 2:
+        # 多行短块仅当包含明确单位/币种/表前属性/附件标识且不以句末标点结尾时绑定
+        if any(ln.endswith(_PRE_TABLE_SENTENCE_END) for ln in lines):
+            return False
+        return any(
+            ":" in ln or "：" in ln or _PRE_TABLE_PREFIX_RE.match(ln)
+            for ln in lines
+        )
+    single = lines[0]
+    if ":" in single or "：" in single:
         return True
-    if _PRE_TABLE_PREFIX_RE.match(cleaned):
+    if _PRE_TABLE_PREFIX_RE.match(single):
         return True
-    return not cleaned.endswith(_PRE_TABLE_SENTENCE_END)
+    return not single.endswith(_PRE_TABLE_SENTENCE_END)
+
+
+def _extract_trailing_table_unit_lines(text: str) -> str:
+    """从表前多行文本块末尾提取显式表格单位声明（如“单位：千元/币种：人民币”）供紧邻表继承。"""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    tail = lines[-4:]
+    matched = [ln for ln in tail if _PRE_TABLE_UNIT_LINE_RE.match(ln) and len(ln) <= 40]
+    if not matched:
+        return ""
+    if not any("单位" in ln or "單位" in ln for ln in matched):
+        return ""
+    return "\n".join(matched)
+
+
+def _parse_md_row_cells(row: str) -> list[str]:
+    return [cell.strip() for cell in row.strip().strip("|").split("|")]
+
+
+def _is_composite_sub_header_row(row: str, prev_header_rows: list[list[str]]) -> bool:
+    """
+    判定紧接 Markdown 分隔线后的行是否属于多层复合子表头（如武大 P13 3 层表头）：
+    1. 行内不含阿拉伯数字（确保数据行绝不被误判为表头）；
+    2. 至少包含 2 个非空单元格（避免将“一、经营活动产生的现金流量：”类单列分组行误判为子表头）；
+    3. 与前序表头行存在重复主列词（如 序号/地区/项目/部级），或填补了前一行合并父表头的空白列。
+    """
+    if re.search(r"\d", row):
+        return False
+    cells = _parse_md_row_cells(row)
+    non_empty = [c for c in cells if c]
+    if len(non_empty) < 2:
+        return False
+
+    prev_non_empty = {c for hr in prev_header_rows for c in hr if c}
+    if any(c in prev_non_empty for c in non_empty):
+        return True
+
+    last_header = prev_header_rows[-1]
+    if len(last_header) == len(cells):
+        filled_colspan = any(
+            (not last_header[idx]) and bool(cells[idx])
+            for idx in range(len(cells))
+        )
+        if filled_colspan:
+            return True
+
+    return False
 
 
 @dataclass
@@ -205,8 +269,24 @@ def _split_markdown_table(table_md: str, max_chars: int) -> list[str]:
             chunks.append("\n".join(current_lines))
         return chunks
 
-    header_block = f"{lines[0]}\n{lines[1]}"
-    data_rows = lines[2:]
+    header_lines = [lines[0], lines[1]]
+    prev_header_rows = [_parse_md_row_cells(lines[0])]
+    data_start_idx = 2
+
+    # 向后探测最多 2 行多层复合子表头（如 3 层宽表），保证拆表后任意子块独立召回均具完整列义
+    while data_start_idx < min(len(lines) - 1, 4):
+        cand_row = lines[data_start_idx]
+        if not _is_composite_sub_header_row(cand_row, prev_header_rows):
+            break
+        candidate_header = "\n".join([*header_lines, cand_row])
+        if len(candidate_header) >= int(max_chars * 0.6):
+            break
+        header_lines.append(cand_row)
+        prev_header_rows.append(_parse_md_row_cells(cand_row))
+        data_start_idx += 1
+
+    header_block = "\n".join(header_lines)
+    data_rows = lines[data_start_idx:]
     if not data_rows:
         return [header_block]
 
@@ -375,17 +455,42 @@ def chunk_document(
             continue
 
         if block.block_type == "table":
-            # 表前短句绑定：仅同页紧邻表格前的属性行/表名/单位声明（<= 40 字符），严禁跨页合并
-            pre_table_prefix = ""
-            pre_table_bboxes: list[BBox] = []
-            if (
-                text_buffer
+            # 表前短句绑定：仅同页紧邻表前最多 3 条短属性/表名/附件编号/单位声明（累计 <=80 字），
+            # 命中“附件N / 附表N”即止，严禁跨页或跨前序附件吞并；
+            # 若表前为较长多行文本且末尾含显式单位声明（如“单位：千元”），同步复制单位行给表块。
+            bound_units: list[_TextUnit] = []
+            bound_chars = 0
+            while (
+                len(bound_units) < 3
+                and text_buffer
                 and text_buffer[-1].page_num == block.page_num
                 and _is_pre_table_short_attr(text_buffer[-1].text)
             ):
-                bound_unit = text_buffer.pop()
-                pre_table_prefix = bound_unit.text.strip()
-                pre_table_bboxes = [b for b in bound_unit.bboxes if b.page == block.page_num]
+                cand_text = text_buffer[-1].text.strip()
+                if bound_units and (bound_chars + len(cand_text) + 1) > 80:
+                    break
+                popped = text_buffer.pop()
+                bound_units.insert(0, popped)
+                bound_chars += len(cand_text) + (1 if len(bound_units) > 1 else 0)
+                if _PRE_TABLE_ANCHOR_STOP_RE.match(cand_text):
+                    break
+
+            pre_table_prefix_parts = [u.text.strip() for u in bound_units if u.text.strip()]
+            pre_table_bboxes: list[BBox] = [
+                b for u in bound_units for b in u.bboxes if b.page == block.page_num
+            ]
+
+            if (
+                not any(_extract_trailing_table_unit_lines(p) for p in pre_table_prefix_parts)
+                and text_buffer
+                and text_buffer[-1].page_num == block.page_num
+            ):
+                tail_unit = _extract_trailing_table_unit_lines(text_buffer[-1].text)
+                if tail_unit:
+                    pre_table_prefix_parts.append(tail_unit)
+
+            pre_table_prefix = "\n".join(pre_table_prefix_parts)
+            propagated_unit_prefix = _extract_trailing_table_unit_lines(pre_table_prefix)
 
             flush_text_buffer(current_section)
             sub_tables = _split_markdown_table(raw_text, table_max)
@@ -398,6 +503,9 @@ def chunk_document(
                 if sub_idx == 0 and pre_table_prefix:
                     sub_content = f"{pre_table_prefix}\n{sub_table}"
                     sub_bboxes = [*pre_table_bboxes, *block.bbox]
+                elif sub_idx > 0 and propagated_unit_prefix:
+                    sub_content = f"{propagated_unit_prefix}\n{sub_table}"
+                    sub_bboxes = list(block.bbox)
                 else:
                     sub_content = sub_table
                     sub_bboxes = list(block.bbox)

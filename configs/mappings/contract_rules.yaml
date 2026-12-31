@@ -28,8 +28,8 @@ fields:
       - reject_incomplete_contract_no
     validators:
       - type: regex
-        pattern: "^[A-Z0-9][A-Z0-9\\-_/.]{1,63}$"
-        message: "合同编号格式不合法，仅允许字母、数字及 - _ / ."
+        pattern: "^(?=(?:.*[A-Z0-9]){3})[A-Z0-9\\[【（(][A-Z0-9\\-_/.()（）\\[\\]【】〔〕]{1,62}号?$"
+        message: "合同/项目编号格式不合法，须包含至少 3 位字母或数字，允许 - _ / . 括号及末尾“号”"
       - type: max_length
         max: 128
 

@@ -94,6 +94,8 @@ _METRIC_PATTERN = re.compile(
     "|".join(re.escape(k) for k in sorted(_METRIC_ALIASES, key=len, reverse=True))
 )
 _ENUM_CUE_RE = re.compile(r"[、，,]|以及|分别|各自|同时|和|与|及|对比|比较")
+_MULTI_SUBQ_MARKERS_RE = re.compile(r"、|以及|分别|各自|同时|是否")
+_SUBQ_SPLIT_RE = re.compile(r"[？?]+")
 
 _STATEMENT_SUFFIX = r"(?:资产负债表|利润表|现金流量表|所有者权益变动表|财务报表|报表|口径)?"
 _CONJ_SEP = r"(?:以及|和|与|及|、|，|,)"
@@ -114,12 +116,13 @@ _MAX_TABLE_SIBLING_EXPANSIONS = 2
 
 @dataclass(frozen=True, slots=True)
 class AdaptiveRecallPlan:
-    """确定性零 LLM 多口径/多指标自适应召回计划。"""
+    """确定性零 LLM 多口径/多指标/多子问自适应召回计划。"""
 
     triggered: bool = False
     reasons: tuple[str, ...] = ()
     sub_queries: tuple[str, ...] = ()
     matched_metrics: tuple[str, ...] = ()
+    sub_clauses: tuple[str, ...] = ()
 
 
 def _strip_scope_phrase(question: str, scope_to_remove: str, scope_to_keep: str) -> str:
@@ -139,13 +142,38 @@ def _strip_scope_phrase(question: str, scope_to_remove: str, scope_to_keep: str)
     return cleaned
 
 
+def _extract_sub_question_clauses(question: str) -> list[str]:
+    """将多问号复合问句拆为子问供 0-LLM 本地 BM25 增强，短子问继承首句主体防跨文档串扰。"""
+    parts = [
+        p.strip(" ，,、；;")
+        for p in _SUBQ_SPLIT_RE.split(question)
+        if len(p.strip(" ，,、；;")) >= 4
+    ]
+    if len(parts) < 2:
+        return []
+    first = parts[0]
+    subject_prefix = ""
+    de_pos = first.find("的")
+    if 4 <= de_pos <= 32:
+        subject_prefix = first[:de_pos].strip()
+    clauses: list[str] = []
+    for idx, part in enumerate(parts[:4]):
+        if idx > 0 and subject_prefix and len(part) < 20 and subject_prefix not in part:
+            clauses.append(f"{subject_prefix} {part}")
+        else:
+            clauses.append(part)
+    return clauses
+
+
 def detect_adaptive_recall_plan(question: str) -> AdaptiveRecallPlan:
     """
     轻量确定性检测（0 LLM）：
     1. 双口径/跨表并列（如同时含“合并”与“母公司”，或跨资产负债表/利润表/现金流量表）：
        触发召回预算扩展并生成 2 个并行子问句；
     2. 多指标并列（顿号/逗号/和/以及/分别连接的 ≥ 2 个财务或合同指标）：
-       触发召回预算扩展与指标级本地 BM25 增强。
+       触发召回预算扩展与指标级本地 BM25 增强；
+    3. 复合多子问（>= 2 个问号、>= 2 个“是否”或 >= 3 个并列子项连接词）：
+       触发召回预算扩展（top_k 5 -> 8）与子问本地 BM25 增强，防长文档局部条款漏召回。
     """
     q = (question or "").strip()
     if not q:
@@ -153,6 +181,7 @@ def detect_adaptive_recall_plan(question: str) -> AdaptiveRecallPlan:
 
     reasons: list[str] = []
     sub_queries: list[str] = []
+    sub_clauses: list[str] = []
 
     for scope_a, scope_b in _DUAL_SCOPE_PAIRS:
         if scope_a in q and scope_b in q:
@@ -178,11 +207,23 @@ def detect_adaptive_recall_plan(question: str) -> AdaptiveRecallPlan:
     ):
         reasons.append(f"multi_metric:{len(matched_metrics)}")
 
+    qmark_count = q.count("？") + q.count("?")
+    whether_count = len(re.findall(r"是否", q))
+    subq_marker_count = len(_MULTI_SUBQ_MARKERS_RE.findall(q))
+    if qmark_count >= 2:
+        reasons.append(f"multi_subquestion:qmarks={qmark_count}")
+        sub_clauses = _extract_sub_question_clauses(q)
+    elif whether_count >= 2:
+        reasons.append(f"multi_subquestion:whether={whether_count}")
+    elif subq_marker_count >= 3:
+        reasons.append(f"multi_subquestion:enum={subq_marker_count}")
+
     return AdaptiveRecallPlan(
         triggered=bool(reasons),
         reasons=tuple(reasons),
         sub_queries=tuple(sub_queries),
         matched_metrics=tuple(matched_metrics),
+        sub_clauses=tuple(sub_clauses),
     )
 
 
@@ -550,17 +591,24 @@ class HybridRetriever:
             dense_hits = [(cid, sc) for cid, sc in raw_dense_hits if cid in indexed_map]
 
             if enable_bm25:
-                if adaptive_triggered and len(plan.matched_metrics) >= 2:
-                    metric_queries = [question, *plan.matched_metrics[:4]]
+                extra_sparse_queries: list[str] = []
+                if adaptive_triggered:
+                    if len(plan.sub_clauses) >= 2:
+                        extra_sparse_queries.extend(plan.sub_clauses[:4])
+                    if len(plan.matched_metrics) >= 2:
+                        extra_sparse_queries.extend(plan.matched_metrics[:4])
+                dedup_extra = list(dict.fromkeys(extra_sparse_queries))[:5]
+                if dedup_extra:
+                    sparse_queries = [question, *dedup_extra]
                     bm25_lists = await asyncio.gather(
                         *(
                             self._index_manager.bm25_index.search(
-                                mq,
+                                sq,
                                 top_k=effective_bm25_top_k,
                                 doc_ids=doc_id_set,
                                 doc_category=doc_category,
                             )
-                            for mq in metric_queries
+                            for sq in sparse_queries
                         )
                     )
                     bm25_hits = merge_sparse_hits(

@@ -95,7 +95,6 @@ _FINANCIAL_TABLE_ANCHOR_RE = re.compile(
 )
 _NUMERIC_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])\d[\d,]*(?:\.\d+)?%?")
 _TOC_DOT_LEADER_RE = re.compile(r"[.·…]{6,}")
-_ADJACENT_DUP_CHAR_RE = re.compile(r"(\S)\1")
 
 
 def dedupe_overlapping_char_records(
@@ -166,48 +165,102 @@ def _make_electronic_page_object_filter(
     return _keep_object
 
 
+def _fitz_span_text(span: dict) -> str:
+    """兼容 PyMuPDF dict（span['text']）与 rawdict（span['chars']）提取 span 原始文本。"""
+    if "text" in span:
+        return str(span.get("text") or "")
+    chars = span.get("chars") or ()
+    return "".join(str(ch.get("c") or "") for ch in chars)
+
+
+def _has_overlapping_spans(
+    spans: list[dict],
+    *,
+    tolerance: float = _STROKE_CHAR_DEDUPE_TOLERANCE,
+) -> bool:
+    """检测行内是否存在同坐标重叠 span（|dx| < tolerance 且 |dy| < tolerance）。"""
+    coords: list[tuple[float, float]] = []
+    for span in spans:
+        sb = span.get("bbox")
+        if not sb or len(sb) != 4:
+            continue
+        sx0, sy0 = float(sb[0]), float(sb[1])
+        for px, py in coords:
+            if abs(sx0 - px) < tolerance and abs(sy0 - py) < tolerance:
+                return True
+        coords.append((sx0, sy0))
+    return False
+
+
+def _has_overlapping_char_records(
+    chars: list[tuple[str, float, float]],
+    *,
+    tolerance: float = _STROKE_CHAR_DEDUPE_TOLERANCE,
+) -> bool:
+    """检测字符记录列表中是否存在同坐标重叠非空白字符（|dx| < tolerance 且 |dy| < tolerance）。"""
+    seen_buckets: dict[tuple[str, int], list[tuple[float, float]]] = {}
+    bucket_size = max(tolerance * 2.0, 1.0)
+    for text, x0, top in chars:
+        if not text or not text.strip():
+            continue
+        b_y = int(math.floor(top / bucket_size))
+        for dy in (-1, 0, 1):
+            for sx, sy in seen_buckets.get((text, b_y + dy), ()):
+                if abs(x0 - sx) < tolerance and abs(top - sy) < tolerance:
+                    return True
+        seen_buckets.setdefault((text, b_y), []).append((x0, top))
+    return False
+
+
 def _extract_deduped_fitz_line_text(fitz_page: fitz.Page, line: dict) -> str:
     """
-    提取 PyMuPDF 单行文本，并按需防御描边伪加粗重影字符：
-    - 99% 无重复字符/无重叠 span 的常规行直接拼接 spans，零额外开销；
-    - 仅当存在同坐标重叠 span 或相邻重复非空白字符时，对该行裁剪区域提取 rawdict 字符坐标，
-      按 < 0.8 pt 容差剔除重影字符，正常连续字符（1000/2024/年年）不受影响。
+    提取 PyMuPDF 单行文本，并仅在真实检测到同坐标重叠字符/span（|dx| < 0.8pt 且 |dy| < 0.8pt）
+    时触发描边伪加粗重影去重：
+    - 严禁依赖文本正则（防 22.3%/100%/800G 及正常中文叠词误触发重排）；
+    - 若 line 来自 rawdict，直接基于行内 chars 坐标检测与去重，零裁剪外扩、零相邻行串字；
+    - 若 line 来自 dict，仅当检测到重叠 span 时按精确 line bbox（不外扩 ±1.0pt）提取 chars，
+      并校验字符垂直中心严格落于 line bbox 内；
+    - 行内字符排序仅按纯水平坐标 x0 升序（取消 round(y0/3.0) 分桶，根治中西文字体基线撕裂）。
     """
     spans = line.get("spans") or []
-    raw_line_text = "".join(str(span.get("text") or "") for span in spans).strip()
+    raw_line_text = "".join(_fitz_span_text(span) for span in spans).strip()
     if not raw_line_text:
         return ""
 
-    has_overlapping_span = False
-    prev_box: tuple[float, float] | None = None
-    for span in spans:
-        sb = span.get("bbox")
-        if sb and len(sb) == 4:
-            sx0, sy0 = float(sb[0]), float(sb[1])
-            if (
-                prev_box is not None
-                and abs(sx0 - prev_box[0]) < _STROKE_CHAR_DEDUPE_TOLERANCE
-                and abs(sy0 - prev_box[1]) < _STROKE_CHAR_DEDUPE_TOLERANCE
-            ):
-                has_overlapping_span = True
-                break
-            prev_box = (sx0, sy0)
+    has_raw_chars = any("chars" in span for span in spans)
+    has_overlap_span = _has_overlapping_spans(spans)
 
-    if not has_overlapping_span and not _ADJACENT_DUP_CHAR_RE.search(raw_line_text):
+    if has_raw_chars:
+        char_records: list[tuple[str, float, float]] = []
+        for span in spans:
+            for ch in span.get("chars") or ():
+                c_text = str(ch.get("c") or "")
+                cb = ch.get("bbox")
+                if not cb or len(cb) != 4:
+                    continue
+                char_records.append((c_text, float(cb[0]), float(cb[1])))
+
+        if not char_records:
+            return raw_line_text
+        if not has_overlap_span and not _has_overlapping_char_records(char_records):
+            return raw_line_text
+
+        char_records.sort(key=lambda item: item[1])
+        deduped = dedupe_overlapping_char_records(char_records)
+        cleaned = "".join(item[0] for item in deduped).strip()
+        return cleaned or raw_line_text
+
+    if not has_overlap_span:
         return raw_line_text
 
     lb = line.get("bbox")
     if not lb or len(lb) != 4:
         return raw_line_text
 
-    clip_rect = fitz.Rect(
-        float(lb[0]) - 1.0,
-        float(lb[1]) - 1.0,
-        float(lb[2]) + 1.0,
-        float(lb[3]) + 1.0,
-    )
+    ly0, ly1 = float(lb[1]), float(lb[3])
+    clip_rect = fitz.Rect(float(lb[0]), ly0, float(lb[2]), ly1)
     rawdict = fitz_page.get_text("rawdict", clip=clip_rect)
-    char_records: list[tuple[str, float, float]] = []
+    char_records = []
     for blk in rawdict.get("blocks") or []:
         if blk.get("type") != 0:
             continue
@@ -218,13 +271,14 @@ def _extract_deduped_fitz_line_text(fitz_page: fitz.Page, line: dict) -> str:
                     cb = ch.get("bbox")
                     if not cb or len(cb) != 4:
                         continue
-                    char_records.append((c_text, float(cb[0]), float(cb[1])))
+                    cy = (float(cb[1]) + float(cb[3])) / 2.0
+                    if ly0 <= cy <= ly1:
+                        char_records.append((c_text, float(cb[0]), float(cb[1])))
 
-    if not char_records:
+    if not char_records or not _has_overlapping_char_records(char_records):
         return raw_line_text
 
-    # 按行内坐标从左到右稳定排序后再按 < 0.8pt 去重，防止两遍绘制顺序错位导致叠字
-    char_records.sort(key=lambda item: (round(item[2] / 3.0), item[1]))
+    char_records.sort(key=lambda item: item[1])
     deduped = dedupe_overlapping_char_records(char_records)
     cleaned = "".join(item[0] for item in deduped).strip()
     return cleaned or raw_line_text
@@ -421,7 +475,7 @@ def _recover_dropped_left_label_column(
             return raw_grid, tb_raw
         row_y_ranges.append((float(rb[1]), float(rb[3])))
 
-    text_dict = fitz_page.get_text("dict") or {}
+    text_dict = fitz_page.get_text("rawdict") or {}
     left_lines: list[tuple[float, float, float, str]] = []
     for blk in text_dict.get("blocks") or []:
         if blk.get("type") != 0:
@@ -1172,7 +1226,7 @@ def _parse_electronic_page(
     f_ox = float(f_rect.x0)
     f_oy = float(f_rect.y0)
 
-    text_dict = fitz_page.get_text("dict")
+    text_dict = fitz_page.get_text("rawdict")
     raw_blocks = text_dict.get("blocks") or []
 
     font_sizes: list[float] = []
@@ -1233,7 +1287,7 @@ def _parse_electronic_page(
                     continue
 
             for span in line.get("spans") or []:
-                stripped = str(span.get("text") or "").strip()
+                stripped = _fitz_span_text(span).strip()
                 if stripped:
                     size = float(span.get("size") or 0.0)
                     if size > 0:

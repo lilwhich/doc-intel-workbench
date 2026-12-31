@@ -54,7 +54,7 @@ _SOURCE_FISCAL_PERIOD_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
-# 仅放行“本年明确单向映射”的无年份相对/季度表头（严禁纳入上年同期/上年度末，防止跨年错抽绕过 TIER2）
+# 仅放行“本年明确单向映射”的无年份相对/季度表头（严禁纳入上年同期/上期末，防止跨期错抽绕过 TIER2）
 _SOURCE_CURRENT_RELATIVE_PERIOD_RE = re.compile(
     r"(?:"
     r"本?年初至本?报告期期?末|年初至报告期期?末|前三季度|首三季度"
@@ -64,6 +64,29 @@ _SOURCE_CURRENT_RELATIVE_PERIOD_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+# 受控“上年度末”相对锚定（仅限明确指向前一完整会计年度末，严禁纳入“上期末”防季报/半年报跨期误放）
+_SOURCE_PRIOR_FY_END_RE = re.compile(r"上年度末|上年年末|上年末")
+# 港股三/六/九个月与年度表头（年与“截至M月D日止N个月”分列排布）
+_HKEX_SPLIT_PERIOD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Q1", re.compile(r"截至\s*3\s*月\s*31\s*日止\s*三个月")),
+    ("H1", re.compile(r"截至\s*6\s*月\s*30\s*日止\s*六个月")),
+    ("Q3", re.compile(r"截至\s*9\s*月\s*30\s*日止\s*三个月")),
+    ("9M", re.compile(r"截至\s*9\s*月\s*30\s*日止\s*九个月")),
+    ("FY", re.compile(r"截至\s*12\s*月\s*31\s*日止\s*年度")),
+)
+_SPLIT_HEADER_YEAR_RE = re.compile(r"于?\s*(20\d{2})\s*年")
+_SPLIT_HEADER_MD_RE = re.compile(r"(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]")
+_MULTI_COL_SPLIT_HEADER_RE = re.compile(
+    r"(?:于?\s*20\d{2}\s*年(?:\s*[|｜\s]\s*于?\s*20\d{2}\s*年)+)"
+    r"[^\n]{0,24}[\r\n|｜\s]+"
+    r"(?:[^\n]{0,40}?(?<!\d)\d{1,2}\s*月\s*\d{1,2}\s*[日号]){2,}"
+)
+_PERIOD_SUFFIX_BY_MD: dict[tuple[int, int], str] = {
+    (12, 31): "FY",
+    (6, 30): "H1",
+    (3, 31): "Q1",
+    (9, 30): "Q3",
+}
 _DIGIT_GROUP_RE = re.compile(r"\d+(?:[.,]\d+)*")
 _COMPOSITE_LABEL_FIELDS = frozenset({"entity_name", "metric_name"})
 _LABEL_SEGMENT_SPLIT_RE = re.compile(r"[-/（）()、\s]+")
@@ -192,6 +215,68 @@ def _normalize_for_grounding(text: str) -> str:
     return _CJK_ADJACENT_SPACE_RE.sub("", collapsed)
 
 
+def _has_hkex_split_period_anchor(target_period: str, norm_source: str) -> bool:
+    """
+    兼容港股公告常见跨行表头锚定：
+    1. 损益表分列：“截至9月30日止三个月 / 九个月”下接“2025年 | 2024年”（60 字窗口内有目标年）；
+    2. 资产负债表/摘要跨行日期：按列对齐配对连续的“于2025年 于2024年”与“9月30日 12月31日”
+       （严格按列序一对一配对，防止把第 2 列的 2024 年错配给第 1 列的 9月30日）。
+    """
+    m_target = re.fullmatch(r"(\d{4})-(Q[1-4]|H[12]|9M|FY)", target_period)
+    if not m_target:
+        return False
+    t_year, t_suffix = m_target.group(1), m_target.group(2)
+
+    # 1. 港股“截至M月D日止N个月” + 邻近窗口内的目标年份
+    year_pat = re.compile(rf"(?<!\d){t_year}\s*年")
+    for suffix, phrase_re in _HKEX_SPLIT_PERIOD_PATTERNS:
+        if suffix != t_suffix:
+            continue
+        for pm in phrase_re.finditer(norm_source):
+            win_start = max(0, pm.start() - 20)
+            win_end = min(len(norm_source), pm.end() + 60)
+            if year_pat.search(norm_source[win_start:win_end]) is not None:
+                return True
+
+    # 2. 跨行日期列头按列序配对（如 “于2025年 于2024年 9月30日 12月31日” -> 2025-Q3 & 2024-FY）
+    year_matches = list(_SPLIT_HEADER_YEAR_RE.finditer(norm_source))
+    md_matches = list(_SPLIT_HEADER_MD_RE.finditer(norm_source))
+    if not year_matches or not md_matches:
+        return False
+
+    # 将间距 <= 16 字符的连续年份聚合为一组表头列，再向后匹配同组列数的月日
+    year_groups: list[list[re.Match[str]]] = []
+    for ym in year_matches:
+        if year_groups and (ym.start() - year_groups[-1][-1].end()) <= 16:
+            year_groups[-1].append(ym)
+        else:
+            year_groups.append([ym])
+
+    for grp in year_groups:
+        grp_end = grp[-1].end()
+        following_mds = [
+            mm
+            for mm in md_matches
+            if grp_end <= mm.start() <= grp_end + 40
+        ]
+        if not following_mds:
+            continue
+        if len(following_mds) >= len(grp):
+            for ym, mm in zip(grp, following_mds[: len(grp)], strict=True):
+                mo, da = int(mm.group(1)), int(mm.group(2))
+                mapped_suffix = _PERIOD_SUFFIX_BY_MD.get((mo, da))
+                if mapped_suffix and f"{ym.group(1)}-{mapped_suffix}" == target_period:
+                    return True
+        elif len(grp) == 1:
+            mm = following_mds[0]
+            mo, da = int(mm.group(1)), int(mm.group(2))
+            mapped_suffix = _PERIOD_SUFFIX_BY_MD.get((mo, da))
+            if mapped_suffix and f"{grp[0].group(1)}-{mapped_suffix}" == target_period:
+                return True
+
+    return False
+
+
 def _is_fiscal_period_anchored(
     raw_value: str,
     combined_source: str,
@@ -202,10 +287,13 @@ def _is_fiscal_period_anchored(
     针对 fiscal_period 字段的确定性同义期间锚定校验：
     1. 允许原文带年份表头“2024年/2024年末/2024-FY”与抽取“2024年12月31日/2024年度”等在标准化期间
        完全一致时放行（含 12月31日↔FY、6月30日↔H1、3月31日↔Q1、9月30日↔Q3 双向等价）；
-    2. 当提供文档基准报告期 doc_fiscal_period（如 2024-FY / 2025-Q3）时，允许无年份本年表头
-       （如“第一季度”..“第四季度”、“本报告期”、“年初至报告期末”）经确定性相对期间解析后
-       与目标标准化期间完全一致时放行；
-    3. 严禁放行“上年同期/上年度末”跨年回退，确保无年表头被错抽为早一年时仍 100% 触发 TIER2 拦截。
+    2. 兼容港股跨行表头（“截至9月30日止三个月/九个月”+目标年份，以及
+       “于2025年 于2024年 / 9月30日 12月31日”按列序配对）；
+    3. 当提供文档基准报告期 doc_fiscal_period（如 2024-FY / 2025-Q3）时：
+       - 允许无年份本年表头（第一季度..第四季度、本报告期、年初至报告期末）
+         经确定性相对期间解析后与目标标准化期间完全一致时放行；
+       - 仅当原文明确出现“上年度末/上年年末/上年末”且目标期间恰好为 doc_year-1 的 FY 时放行
+         （严禁纳入“上期末”及“上年同期”，确保无年表头被错抽为早一年或跨季时 100% 触发 TIER2 拦截）。
     """
     norm_raw = _fold_cn_year_for_period(_normalize_for_grounding(raw_value))
     try:
@@ -219,8 +307,15 @@ def _is_fiscal_period_anchored(
         else:
             return False
 
-    norm_source = _fold_cn_year_for_period(_normalize_for_grounding(combined_source))
-    for match in _SOURCE_FISCAL_PERIOD_RE.finditer(norm_source):
+    # 对跨行多列日期表头（如 “于2025年 | 于2024年 \n 9月30日 | 12月31日”），
+    # 先从扁平化正则扫描中掩码，避免行尾 2024年 与下行首列 9月30日 粘连成伪造的 2024年9月30日，
+    # 统一交由 _has_hkex_split_period_anchor 按列序精确一对一配对。
+    folded_raw_source = _fold_cn_year_for_period(
+        to_simplified_finance(unicodedata.normalize("NFKC", combined_source))
+    )
+    masked_for_flat = _MULTI_COL_SPLIT_HEADER_RE.sub(" ", folded_raw_source)
+    norm_source_flat = _normalize_for_grounding(masked_for_flat)
+    for match in _SOURCE_FISCAL_PERIOD_RE.finditer(norm_source_flat):
         candidate = match.group(0)
         try:
             if normalize_fiscal_period(candidate) == target_period:
@@ -228,11 +323,23 @@ def _is_fiscal_period_anchored(
         except ValueError:
             continue
 
+    norm_source = _fold_cn_year_for_period(_normalize_for_grounding(combined_source))
+    if _has_hkex_split_period_anchor(target_period, norm_source):
+        return True
+
     if doc_fiscal_period:
         for match in _SOURCE_CURRENT_RELATIVE_PERIOD_RE.finditer(norm_source):
             resolved_cand = resolve_relative_fiscal_period(match.group(0), doc_fiscal_period)
             if resolved_cand is not None and resolved_cand == target_period:
                 return True
+
+        m_doc_year = re.match(r"^(\d{4})-", doc_fiscal_period)
+        if (
+            m_doc_year
+            and target_period == f"{int(m_doc_year.group(1)) - 1}-FY"
+            and _SOURCE_PRIOR_FY_END_RE.search(norm_source) is not None
+        ):
+            return True
 
     return False
 
